@@ -1,0 +1,36 @@
+# KnowledgeHub AI 本地开发依赖容器。
+# 第 1 周只跑 MySQL；后续周逐步往这个文件里追加服务，不新建第二个 compose：
+#   elasticsearch（第 7 周）、minio（第 4 周）、rabbitmq（第 5 周）、redis（第 11 周）
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: knowledgehub-mysql
+    environment:
+      MYSQL_DATABASE: knowledgehub
+      MYSQL_USER: knowledgehub
+      MYSQL_PASSWORD: knowledgehub
+      MYSQL_ROOT_PASSWORD: knowledgehub-root
+      TZ: UTC
+    command:
+      # 连接层字符集与库级字符集都钉死 utf8mb4，避免默认 latin1/utf8mb3 丢 emoji 与生僻字
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      # 服务器时区钉 UTC：与 JDBC 连接串 serverTimezone=UTC 对应，
+      # NOW()/CURRENT_TIMESTAMP 与 DATETIME 列都按 UTC 解释，全链路一个时区
+      - --default-time-zone=+00:00
+    ports:
+      # 宿主端口用 3307 而不是 3306：本机 3306 大概率已被本地安装的 MySQL 占用，
+      # 直接映射会端口冲突。应用通过 DB_PORT=3307 连进来（application.yml 已支持）。
+      - "3307:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # 用 root 账号在容器内 ping，健康检查通过 = 可以接受连接
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pknowledgehub-root"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
