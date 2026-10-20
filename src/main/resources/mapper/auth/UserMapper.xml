@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  namespace 必须与 Mapper 接口全限定名完全一致，否则启动时报
+  "Invalid bound statement (not found)"。
+  这里不写 resultMap，靠 mybatis-plus.configuration.map-underscore-to-camel-case=true
+  把 password_hash 映射到 passwordHash，少一层重复维护的映射配置。
+-->
+<mapper namespace="com.knowledgehub.auth.mapper.UserMapper">
+
+    <select id="selectByUsername" resultType="com.knowledgehub.auth.entity.User">
+        SELECT id,
+               username,
+               email,
+               password_hash,
+               display_name,
+               status,
+               role,
+               created_at,
+               updated_at
+        FROM users
+        WHERE username = #{username}
+            LIMIT 1
+    </select>
+
+</mapper>

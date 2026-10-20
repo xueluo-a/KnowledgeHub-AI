@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.knowledgehub.auth.mapper.UserRefreshTokenMapper">
+
+    <!--
+      WHERE 带 revoked = 0 是并发闸门：同一令牌被两个请求同时用于刷新时，
+      只有一条 UPDATE 能影响 1 行，另一条影响 0 行，调用方据此拒绝重放。
+    -->
+    <update id="revokeByHash">
+        UPDATE user_refresh_tokens
+        SET revoked    = 1,
+            revoked_at = #{revokedAt}
+        WHERE token_hash = #{tokenHash}
+          AND revoked = 0
+    </update>
+
+</mapper>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+		 xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
 	<modelVersion>4.0.0</modelVersion>
 	<parent>
 		<groupId>org.springframework.boot</groupId>
@@ -28,7 +28,13 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<!-- Windows 下 javac 默认用 GBK 读源文件，源码里有中文注释会乱码，必须显式声明 -->
+		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+		<project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 		<springdoc.version>2.8.9</springdoc.version>
+		<!-- 3.5.17 的 starter 内部 import 的是 spring-boot-dependencies 3.5.9，与 Boot 3.5.x 对齐 -->
+		<mybatis-plus.version>3.5.17</mybatis-plus.version>
+		<jjwt.version>0.12.7</jjwt.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -41,6 +47,12 @@
 			<artifactId>spring-boot-starter-validation</artifactId>
 		</dependency>
 
+		<!-- 认证与授权：过滤器链、BCrypt、方法级权限 -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security</artifactId>
+		</dependency>
+
 		<!-- 健康检查与指标：/actuator/health -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -50,6 +62,24 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-jdbc</artifactId>
+		</dependency>
+
+		<!-- MyBatis-Plus：聚合包已自带 mybatis-plus-jsqlparser-4.9，分页插件无需额外依赖 -->
+		<dependency>
+			<groupId>com.baomidou</groupId>
+			<artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+			<version>${mybatis-plus.version}</version>
+		</dependency>
+
+		<!--
+		  MyBatis-Plus 3.5.9 起把 SQL 解析器拆成独立模块，并在聚合包里标成 optional，
+		  所以分页插件 PaginationInnerInterceptor 必须显式引入这个依赖才会出现在 classpath，
+		  否则编译期就找不到类。这是 3.5.9 之后最容易踩的一个版本坑。
+		-->
+		<dependency>
+			<groupId>com.baomidou</groupId>
+			<artifactId>mybatis-plus-jsqlparser</artifactId>
+			<version>${mybatis-plus.version}</version>
 		</dependency>
 
 		<dependency>
@@ -66,6 +96,25 @@
 		<dependency>
 			<groupId>org.flywaydb</groupId>
 			<artifactId>flyway-mysql</artifactId>
+		</dependency>
+
+		<!-- JWT：api 编译期可见，impl/jackson 只在运行期需要 -->
+		<dependency>
+			<groupId>io.jsonwebtoken</groupId>
+			<artifactId>jjwt-api</artifactId>
+			<version>${jjwt.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>io.jsonwebtoken</groupId>
+			<artifactId>jjwt-impl</artifactId>
+			<version>${jjwt.version}</version>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>io.jsonwebtoken</groupId>
+			<artifactId>jjwt-jackson</artifactId>
+			<version>${jjwt.version}</version>
+			<scope>runtime</scope>
 		</dependency>
 
 		<!-- OpenAPI 文档与 Swagger UI：/swagger-ui.html -->
@@ -87,6 +136,18 @@
 			<scope>test</scope>
 		</dependency>
 
+		<dependency>
+			<groupId>org.springframework.security</groupId>
+			<artifactId>spring-security-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- 测试库：H2 的 MySQL 兼容模式，跑与生产同源的 Flyway 脚本 -->
+		<dependency>
+			<groupId>com.h2database</groupId>
+			<artifactId>h2</artifactId>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>
@@ -94,6 +155,17 @@
 			<plugin>
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
+			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<!--
+					  JDK 21 起运行时动态挂载 agent 会告警，未来会被禁止。
+					  mockito-core 自带 Premain-Class，这里改为启动即挂载。${mockito.version} 由 Boot BOM 提供。
+					-->
+					<argLine>-javaagent:${settings.localRepository}/org/mockito/mockito-core/${mockito.version}/mockito-core-${mockito.version}.jar</argLine>
+				</configuration>
 			</plugin>
 		</plugins>
 	</build>

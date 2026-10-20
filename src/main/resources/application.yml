@@ -22,6 +22,33 @@ spring:
     locations: classpath:db/migration
     validate-on-migrate: true
 
+mybatis-plus:
+  # XML 与注解混用：BaseMapper 覆盖不到的 SQL 放这里
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.knowledgehub
+  configuration:
+    # users.password_hash -> passwordHash 的自动映射，不依赖每个 XML 手写 resultMap
+    map-underscore-to-camel-case: true
+    # SQL 交给 SLF4J 输出，开发期能直接在日志里看到真正执行的 SQL
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+  global-config:
+    banner: false
+    db-config:
+      # 主键策略：数据库自增（AUTO_INCREMENT），不是雪花 ID
+      id-type: auto
+      # 逻辑删除：只有实体里真的声明了 deleted 字段才生效，users 表没有该列，不受影响
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+# JWT 参数：secret 生产环境必须用环境变量覆盖，仓库里的默认值只给本地开发用
+knowledgehub:
+  jwt:
+    issuer: knowledgehub-ai
+    secret: ${JWT_SECRET:dev-only-secret-please-override-in-production-32bytes}
+    access-token-ttl: PT15M
+    refresh-token-ttl: P7D
+
 springdoc:
   api-docs:
     path: /v3/api-docs

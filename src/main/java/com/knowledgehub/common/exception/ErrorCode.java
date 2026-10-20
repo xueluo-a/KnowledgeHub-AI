@@ -2,6 +2,10 @@ package com.knowledgehub.common.exception;
 
 import org.springframework.http.HttpStatus;
 
+/**
+ * 对外错误码：只能新增，不能修改已有条目的 code 与 HttpStatus。
+ * 前端按 code 做分支，改一个字母就等于破坏契约。
+ */
 public enum ErrorCode {
 
     VALIDATION_ERROR(
@@ -17,6 +21,16 @@ public enum ErrorCode {
     UNAUTHORIZED(
             "UNAUTHORIZED",
             "未认证或认证已失效",
+            HttpStatus.UNAUTHORIZED
+    ),
+    TOKEN_EXPIRED(
+            "TOKEN_EXPIRED",
+            "访问令牌已过期",
+            HttpStatus.UNAUTHORIZED
+    ),
+    TOKEN_INVALID(
+            "TOKEN_INVALID",
+            "访问令牌无效",
             HttpStatus.UNAUTHORIZED
     ),
     FORBIDDEN(
