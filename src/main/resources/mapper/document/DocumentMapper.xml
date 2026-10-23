@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  DocumentMapper 的 SQL。
+
+  本文件里每一条语句都必须显式写 deleted = 0 / updated_at = ...，原因写在接口注释里：
+  @TableLogic 与 MetaObjectHandler 都只覆盖 MyBatis-Plus 自动生成的 SQL，
+  手写 XML 属于"绕过框架"的区域，框架的两个自动行为在这里全部失效。
+-->
+<mapper namespace="com.knowledgehub.document.mapper.DocumentMapper">
+
+    <!-- 知识库内的文档分页。ORDER BY 同样只能用 ${}，安全性由 SortResolver 白名单保证 -->
+    <select id="selectPageInKb" resultType="com.knowledgehub.document.entity.Document">
+        SELECT d.id,
+               d.kb_id,
+               d.name,
+               d.doc_type,
+               d.status,
+               d.doc_version,
+               d.error_code,
+               d.error_message,
+               d.created_at,
+               d.updated_at
+        FROM documents d
+        WHERE d.kb_id = #{kbId}
+          AND d.deleted = 0
+        <if test="status != null and status != ''">
+            AND d.status = #{status}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND d.name LIKE CONCAT('%', #{keyword}, '%')
+        </if>
+        ORDER BY ${orderByClause}, d.id DESC
+    </select>
+
+    <!--
+      状态 CAS：
+      WHERE status = #{expected} 是全部关键所在。它在数据库层面把"我看过它现在是 A"
+      和"它现在还是 A"合成一次原子判断，两个 worker 抢同一个文档时只有一个能成功。
+    -->
+    <update id="compareAndSetStatus">
+        UPDATE documents
+        SET status        = #{target},
+            error_code    = #{errorCode},
+            error_message = #{errorMessage},
+            updated_at    = #{updatedAt}
+        WHERE id = #{id}
+          AND status = #{expected}
+          AND deleted = 0
+    </update>
+
+    <!--
+      删除收尾：状态 DELETING → DELETED，同时写逻辑删除标记 deleted = id。
+      status = #{deleting} 这个条件保证只有"已经在删除中"的文档才能走到终态，
+      防止有人绕过状态机直接调这个方法。
+    -->
+    <update id="finishDelete">
+        UPDATE documents
+        SET status     = #{deleted},
+            deleted    = id,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+          AND status = #{deleting}
+          AND deleted = 0
+    </update>
+
+    <!-- 级联软删除：deleted = id 引用的是本行自己的 id，MySQL 与 H2 都支持在 SET 里引用列 -->
+    <update id="softDeleteByKbId">
+        UPDATE documents
+        SET status     = #{deletedStatus},
+            deleted    = id,
+            updated_at = #{updatedAt}
+        WHERE kb_id = #{kbId}
+          AND deleted = 0
+    </update>
+
+</mapper>

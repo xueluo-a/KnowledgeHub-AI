@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  KnowledgeBaseMapper 的 SQL。
+
+  本文件有两处必须看懂的地方：
+  1) ORDER BY 用的是 ${orderByClause}（字符串替换），不是 #{}。
+     #{} 会被编译成占位符 ?，而 JDBC 的占位符只能放**值**，不能放列名——
+     写成 ORDER BY #{x} 会变成 ORDER BY 'created_at DESC'，MySQL 只会报语法错误。
+     所以排序字段只能拼字符串，这就是白名单必须存在的根本原因，也是本文件里
+     唯一允许出现 ${} 的位置（它的值由 SortResolver 从枚举常量生成，不含用户输入）。
+  2) WHERE kb.deleted = 0 必须手写。
+     @TableLogic 只在 MyBatis-Plus 自己生成的 SQL（BaseMapper / Wrapper）里追加逻辑删除条件，
+     手写 XML 时它完全不管。漏掉这个条件，被软删除的知识库会重新出现在列表里。
+-->
+<mapper namespace="com.knowledgehub.knowledge.mapper.KnowledgeBaseMapper">
+
+    <select id="selectVisiblePage" resultType="com.knowledgehub.knowledge.dto.KbListRow">
+        SELECT kb.id,
+               kb.owner_id,
+               kb.name,
+               kb.description,
+               kb.created_at,
+               kb.updated_at,
+               m.member_role AS my_role
+        FROM knowledge_bases kb
+        <!--
+          INNER JOIN：没有成员行就查不出来，这正是我们要的"只看自己有权限的库"。
+          owner 在创建时就会写入一行 member_role='OWNER' 的成员记录，
+          所以 INNER JOIN 不会漏掉自己的库（这是第 2 周就把 owner 写成成员的原因）。
+        -->
+                 JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = #{userId}
+        WHERE kb.deleted = 0
+        <if test="keyword != null and keyword != ''">
+            AND kb.name LIKE CONCAT('%', #{keyword}, '%')
+        </if>
+        <!--
+          兜底列 kb.id 固定降序：主排序值相同时（同一毫秒创建的两个库），
+          没有唯一列兜底，MySQL 返回顺序不保证，翻页会出现重复行或漏行。
+        -->
+        ORDER BY ${orderByClause}, kb.id DESC
+    </select>
+
+</mapper>

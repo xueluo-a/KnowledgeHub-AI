@@ -1,0 +1,144 @@
+package com.knowledgehub.document.service;
+
+import com.knowledgehub.common.exception.BusinessException;
+import com.knowledgehub.common.exception.ErrorCode;
+import com.knowledgehub.document.entity.Document;
+import com.knowledgehub.document.enums.DocumentStatus;
+import com.knowledgehub.document.mapper.DocumentMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+
+/**
+ * 文档状态迁移的唯一入口。
+ *
+ * 为什么单独抽一个 Service，而不是把改状态的代码写在 DocumentServiceImpl 里：
+ *   "状态只由服务端推进"这句话要落地，就必须有一个地方能回答"谁可以改 status"。
+ *   把这个能力收进本类之后，全项目只有这一处会写 documents.status，
+ *   审查时 grep 一下 compareAndSetStatus 就能确认没有第二条路径。
+ *   第 5 周 MQ 消费者、第 6 周解析器、第 7 周索引器都通过本类改状态，
+ *   而不是各自 update 自己的字段——状态机因此不会被某个新模块绕过。
+ *
+ * 为什么"读当前状态 + 校验 + 条件更新"要循环重试：
+ *   这三步不是原子的。读到时是 PROCESSING，写上时可能已经变成 FAILED。
+ *   重试的语义是"重读一次最新状态，再判断这次迁移是否还合法"，
+ *   而不是"强行再写一次"——所以每轮都要重新过状态机校验。
+ *
+ * 为什么本周重试 3 次且不 sleep：
+ *   本周没有并发写状态的来源（上传是同步的），冲突几乎只可能来自用户重复点击。
+ *   第 5 周引入多 worker 后需要改成带退避的重试，那时再引入延迟，
+ *   现在加 sleep 只会拖慢接口且掩盖不了任何真实问题。
+ */
+@Service
+public class DocumentStateService {
+
+    private static final Logger log = LoggerFactory.getLogger(DocumentStateService.class);
+
+    /** CAS 冲突后的最大尝试次数：3 次足够覆盖"偶发撞车"，又不至于让一个坏请求长时间占线程。 */
+    private static final int MAX_ATTEMPTS = 3;
+
+    private final DocumentMapper documentMapper;
+
+    public DocumentStateService(DocumentMapper documentMapper) {
+        this.documentMapper = documentMapper;
+    }
+
+    /**
+     * 推进到目标状态（无失败信息）。
+     */
+    public Document transition(Long docId, DocumentStatus target) {
+        return transition(docId, target, null, null);
+    }
+
+    /**
+     * 推进到目标状态，并写入失败原因（仅 FAILED 需要）。
+     *
+     * @return 迁移后的文档（status 已是 target，未重新查库）
+     * @throws BusinessException RESOURCE_NOT_FOUND(404) 文档不存在或已删除；
+     *                           CONFLICT(409) 当前状态不允许该迁移，或多次 CAS 冲突
+     */
+    public Document transition(
+            Long docId,
+            DocumentStatus target,
+            String errorCode,
+            String errorMessage) {
+
+        if (docId == null || target == null) {
+            throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR, "docId and target status must not be null");
+        }
+
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            // selectById 带 @TableLogic，已软删除的文档查不到 → 按"不存在"处理
+            Document document = documentMapper.selectById(docId);
+            if (document == null) {
+                throw new BusinessException(
+                        ErrorCode.RESOURCE_NOT_FOUND, "document not found: docId=" + docId);
+            }
+
+            DocumentStatus current = DocumentStatus.parse(document.getStatus());
+            if (!current.canTransitTo(target)) {
+                // 非法迁移是"请求与当前资源状态冲突"，语义上是 409 而不是 400：
+                // 参数本身没错，是资源当前状态不允许这件事。
+                throw new BusinessException(
+                        ErrorCode.CONFLICT,
+                        "illegal document status transition: docId=" + docId
+                                + ", from=" + current + ", to=" + target);
+            }
+
+            int affected = documentMapper.compareAndSetStatus(
+                    docId, current.name(), target.name(), errorCode, errorMessage, nowUtc());
+
+            if (affected == 1) {
+                log.info("document status changed: docId={}, {} -> {}", docId, current, target);
+                document.setStatus(target.name());
+                document.setErrorCode(errorCode);
+                document.setErrorMessage(errorMessage);
+                return document;
+            }
+
+            log.warn("document status CAS conflict, retrying: docId={}, attempt={}, expected={}",
+                    docId, attempt, current);
+        }
+
+        throw new BusinessException(
+                ErrorCode.CONFLICT,
+                "document status was modified concurrently, please retry: docId=" + docId);
+    }
+
+    /**
+     * 删除流程的两个阶段：先把状态推到 DELETING，再收尾到 DELETED 并写入逻辑删除标记。
+     *
+     * 为什么拆成两条 SQL 而不是一条 update 直接删：
+     *   状态机定义了 DELETING → DELETED 两步。第 5 周起，中间这一步会插入
+     *   "异步清理 ES 文档与对象存储"的任务：文档先对外标记为删除中，
+     *   后台清理完成后再落到 DELETED。本周没有清理链路，两步在同一事务内连续执行，
+     *   外部看不到中间态；把结构先摆好，第 5 周只需把第二步搬到消费者里。
+     */
+    public void deleteDocument(Long docId) {
+        transition(docId, DocumentStatus.DELETING);
+
+        int affected = documentMapper.finishDelete(
+                docId, DocumentStatus.DELETING.name(), DocumentStatus.DELETED.name(), nowUtc());
+
+        if (affected == 0) {
+            // 极窄的窗口：刚推到 DELETING 就被另一路删除流程收尾了
+            throw new BusinessException(
+                    ErrorCode.CONFLICT,
+                    "document already being deleted: docId=" + docId);
+        }
+        log.info("document deleted: docId={}", docId);
+    }
+
+    /**
+     * 写库统一用 UTC。
+     * 手写 SQL 不经过 AuditFieldHandler，时区必须在这里显式指定，
+     * 否则会用 JVM 默认时区（东八区），与库里其它 UTC 时间混在一列。
+     */
+    private static LocalDateTime nowUtc() {
+        return LocalDateTime.now(ZoneOffset.UTC);
+    }
+}

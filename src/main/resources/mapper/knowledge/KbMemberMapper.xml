@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  KbMemberMapper 的 SQL。
+
+  为什么这个文件的 namespace 指向 knowledge.mapper，
+  却和 KnowledgeBaseMapper.xml 分开放：
+    一张表一个 XML，按表归档，找 SQL 时先想"哪张表"再找文件，比按业务归档稳。
+    KbMember 的查询要 JOIN knowledge_bases，但它读的主体仍是 kb_members，所以归在这里。
+-->
+<mapper namespace="com.knowledgehub.knowledge.mapper.KbMemberMapper">
+
+    <!--
+      kb.deleted = 0 这一行是"软删除后的越权防线"：
+      kb_members 的行在知识库被软删除后依然存在（软删除不走外键级联），
+      少了这个条件，被删知识库里的文档仍然对原成员可见。
+    -->
+    <select id="selectRoleInAliveKb" resultType="java.lang.String">
+        SELECT m.member_role
+        FROM kb_members m
+                 JOIN knowledge_bases kb ON kb.id = m.kb_id
+        WHERE m.kb_id = #{kbId}
+          AND m.user_id = #{userId}
+          AND kb.deleted = 0
+    </select>
+
+</mapper>
