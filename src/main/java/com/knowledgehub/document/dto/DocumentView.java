@@ -25,6 +25,16 @@ public record DocumentView(
         String status,
         String errorCode,
         String errorMessage,
+        /**
+         * 文件字节数。第 3 周那批只有元数据的文档为 null，前端按 null 显示「未上传文件」。
+         *
+         * 为什么不把 fileKey / sha256 也放进来：
+         *   fileKey 是对象存储的内部寻址方式，暴露出去等于把存储布局告诉客户端，
+         *   还会诱使前端自己拼 URL（绕过鉴权直接访问 MinIO）；
+         *   下载必须走 /download-url 拿短时签名 URL，这是唯一合法路径。
+         *   sha256 是内部查重依据，客户端拿到没有可执行的语义。
+         */
+        Long fileSize,
         LocalDateTime createdAt,
         LocalDateTime updatedAt) {
 
@@ -37,6 +47,7 @@ public record DocumentView(
                 document.getStatus(),
                 document.getErrorCode(),
                 document.getErrorMessage(),
+                document.getFileSize(),
                 document.getCreatedAt(),
                 document.getUpdatedAt());
     }

@@ -4,6 +4,8 @@ import com.knowledgehub.common.api.PageResult;
 import com.knowledgehub.document.dto.DocumentCreateRequest;
 import com.knowledgehub.document.dto.DocumentQuery;
 import com.knowledgehub.document.dto.DocumentView;
+import com.knowledgehub.document.dto.DownloadUrlView;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 文档元数据与状态管理接口。
@@ -47,6 +49,38 @@ public interface DocumentService {
      *   所以目标状态写死在服务端代码里，客户端只能表达"我要重试"这个意图。
      */
     DocumentView retry(Long userId, Long docId);
+
+    /**
+     * 上传文件并创建文档（第 4 周新增）。
+     *
+     * 与上面的 create() 的区别：
+     *   create() 只写元数据（文档名 + 类型），文件在别处；它是第 3 周留下的入口，
+     *   现在仍然有用（比如从外部系统导入元数据、或第 6 周"从已有对象重建文档"）。
+     *   upload() 是面向用户的真实入口：文件 + 元数据一次性建立。
+     *
+     * 为什么参数是 MultipartFile 而不是自定义的 UploadCommand：
+     *   MultipartFile 是 Spring 的框架抽象（不是 Servlet API），它已经是
+     *   "文件名 + 大小 + 可读流"的最小接口，再包一层只是把同名的方法抄一遍。
+     *   代价是 Service 层依赖 spring-web —— 但 spring-web 早就在 classpath 上
+     *   （Controller 需要它），不构成实际的耦合成本。
+     *   如果将来要做"从 S3 拉取后导入"，那时再加一个接收 Path 的重载即可。
+     *
+     * @throws com.knowledgehub.common.exception.BusinessException
+     *         RESOURCE_NOT_FOUND(404) 知识库不可访问 / FORBIDDEN(403) 只读成员 /
+     *         VALIDATION_ERROR(400) 文件为空或文件名非法 /
+     *         PAYLOAD_TOO_LARGE(413) 超过体积上限 /
+     *         UNSUPPORTED_MEDIA_TYPE(415) 类型不在白名单或内容与扩展名不符 /
+     *         CONFLICT(409) 同库同名、同库同内容、或文档数达到配额
+     */
+    DocumentView upload(Long userId, Long kbId, MultipartFile file);
+
+    /**
+     * 获取下载链接（预签名 URL）。
+     *
+     * 权限校验（VIEWER）在服务端完成，链接本身在有效期内不再校验 ——
+     * 这是预签名的固有代价，所以 TTL 必须短。
+     */
+    DownloadUrlView createDownloadUrl(Long userId, Long docId);
 
     /**
      * 级联软删除某知识库下的全部文档，供 KnowledgeBaseService 在删除知识库时调用。

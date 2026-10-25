@@ -1,6 +1,6 @@
 # KnowledgeHub AI 本地开发依赖容器。
 # 第 1 周只跑 MySQL；后续周逐步往这个文件里追加服务，不新建第二个 compose：
-#   elasticsearch（第 7 周）、minio（第 4 周）、rabbitmq（第 5 周）、redis（第 11 周）
+#   minio（第 4 周）、rabbitmq（第 5 周）、elasticsearch（第 7 周）、redis（第 11 周）
 services:
   mysql:
     image: mysql:8.0
@@ -32,5 +32,90 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------
+  # MinIO：对象存储，存文档原件（PDF/MD/TXT）。
+  #
+  # 为什么不把文件直接存 MySQL（BLOB）：
+  #   单行几 MB 的 BLOB 会让 InnoDB 的 buffer pool 被大字段挤占，
+  #   mysqldump 备份体积翻十倍，且无法走 CDN/预签名直传。
+  # 为什么不存应用服务器本地磁盘：
+  #   应用扩到两个副本后，"文件在 A、请求打到 B"就是 404；
+  #   容器化后重启即丢失（没挂 volume 的话）。对象存储天然共享且可预签名直出。
+  # ---------------------------------------------------------------------------
+  minio:
+    # 本地开发用 latest；要复现环境必须钉版本：
+    #   docker inspect --format='{{index .RepoDigests 0}}' minio/minio:latest
+    # 然后把 latest 换成 digest，否则某天拉到的镜像行为变了，排查方向会全错
+    image: minio/minio:latest
+    container_name: knowledgehub-minio
+    environment:
+      # 这两个是 S3 的 access key / secret key，对应 application.yml 里的
+      # knowledgehub.storage.access-key / secret-key
+      MINIO_ROOT_USER: knowledgehub
+      MINIO_ROOT_PASSWORD: knowledgehub-minio-secret
+    command: server /data --console-address ":9001"
+    ports:
+      # 9000 = S3 API（应用走这个），9001 = Web 控制台（人看这个）
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    restart: unless-stopped
+
+  # 一次性初始化容器：建 bucket。
+  # 为什么用独立容器而不是在应用启动时 makeBucket：
+  #   应用启动时建桶意味着每个副本、每次重启都做一次"建桶"的外部调用，
+  #   而且 MinIO 没起来时应用会启动失败——基础设施是否就绪不该由业务应用负责。
+  # 为什么用重试循环而不是 healthcheck：
+  #   minio/minio 镜像里既没有 curl 也没有 mc，写不出可用的 healthcheck 命令；
+  #   `mc alias set` 本身就是一次真实连接，成功即代表服务可用，比 healthcheck 更准。
+  minio-init:
+    image: minio/mc:latest
+    container_name: knowledgehub-minio-init
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 knowledgehub knowledgehub-minio-secret; do
+        echo 'waiting for minio...'; sleep 2;
+      done;
+      mc mb --ignore-existing local/knowledgehub-docs;
+      echo 'bucket ready';
+      "
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # RabbitMQ：文档异步处理的 MQ。第 5 周引入。
+  #
+  # 端口：
+  #   5672 = AMQP 协议（应用走这个）
+  #   15672 = 管理控制台（人看队列/消息/死信用这个）
+  # 为什么钉 3.13.x 而不是 latest：
+  #   RabbitMQ 镜像的 tag 是"3.x"这种大版本，latest 会跨大版本漂移，
+  #   而队列拓扑声明（exchange/queue 的 durable 参数）在不同大版本间
+  #   默认值可能变化，排查时环境对不上会浪费大量时间。
+  # ---------------------------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: knowledgehub-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: knowledgehub
+      RABBITMQ_DEFAULT_PASS: knowledgehub
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # rabbitmq-diagnostics 是镜像自带的探活命令，比 ping 端口更可靠：
+      # 端口通了不代表 broker 已经能接收消息
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
 volumes:
   mysql-data:
+  minio-data:
+  rabbitmq-data:

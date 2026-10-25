@@ -35,6 +35,14 @@
 		<!-- 3.5.17 的 starter 内部 import 的是 spring-boot-dependencies 3.5.9，与 Boot 3.5.x 对齐 -->
 		<mybatis-plus.version>3.5.17</mybatis-plus.version>
 		<jjwt.version>0.12.7</jjwt.version>
+		<!--
+		  8.5.17 而不是 9.0.3：9.x 把依赖抬到 jackson 2.21 + okhttp 5.3，
+		  而 Spring Boot 3.5.16 的 BOM 把 jackson 钉在 2.19.x，
+		  两边的 dependencyManagement 会打架（Maven 就近优先，最终用的是 Boot 的 2.19，
+		  minio 9 若用到 2.21 的新 API 会在运行期炸）。8.5.17 声明 jackson 2.18.0，
+		  被 BOM 提升到 2.19 属于向上兼容，okhttp 4.12 也不与任何 Boot 组件冲突。
+		-->
+		<minio.version>8.5.17</minio.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -57,6 +65,18 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-actuator</artifactId>
+		</dependency>
+
+		<!--
+		  RabbitMQ 客户端（spring-rabbit）。解决"文档处理不该堵在用户请求里"的问题：
+		  上传接口只负责"落库 + 入队"，真正的解析（第 6 周）、索引（第 7 周）由消费者异步做。
+		  替代方案是同步处理：用户点上传要等几十秒解析完才返回，大文件直接超时，
+		  且上传流量高峰会把 CPU 打满，拖垮问答接口。异步是唯一符合产品定位的选择。
+		  版本号由 Boot BOM 统一管理，这里不写死，避免与 BOM 打架。
+		-->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-amqp</artifactId>
 		</dependency>
 
 		<dependency>
@@ -122,6 +142,18 @@
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
 			<version>${springdoc.version}</version>
+		</dependency>
+
+		<!--
+		  对象存储客户端。解决"文件本体不落在应用服务器上"的问题：
+		  应用只存元数据（object_key + sha256 + size），文件走 MinIO。
+		  替代方案是丢到本地磁盘：单机开发最省事，但应用一扩副本就出现
+		  "文件在 A 机器、请求打到 B 机器"的 404，且备份/迁移要人肉搬目录。
+		-->
+		<dependency>
+			<groupId>io.minio</groupId>
+			<artifactId>minio</artifactId>
+			<version>${minio.version}</version>
 		</dependency>
 
 		<dependency>

@@ -10,9 +10,12 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.List;
@@ -114,6 +117,60 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(
                         ErrorCode.RESOURCE_NOT_FOUND.getCode(),
                         ErrorCode.RESOURCE_NOT_FOUND.getMessage(),
+                        RequestContext.getRequestId()));
+    }
+
+    /**
+     * 上传体积超限。这个异常由 multipart 解析器在**进入 Controller 之前**抛出，
+     * 不接管就会落进兜底分支变成 500 —— 而用户看到的应该是"文件太大"，不是"服务器错误"。
+     *
+     * 为什么必须在全局处理器里接：请求体还没进 Controller 就被 Spring 拦下了，
+     * 业务代码没有任何机会做判断，这一层是唯一能改变响应的地方。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMaxUploadSizeExceeded(
+            MaxUploadSizeExceededException exception) {
+
+        log.warn("Upload size exceeded: {}", exception.getMessage());
+
+        return ResponseEntity
+                .status(ErrorCode.PAYLOAD_TOO_LARGE.getHttpStatus())
+                .body(ApiResponse.error(
+                        ErrorCode.PAYLOAD_TOO_LARGE.getCode(),
+                        ErrorCode.PAYLOAD_TOO_LARGE.getMessage(),
+                        RequestContext.getRequestId()));
+    }
+
+    /**
+     * multipart 请求里缺了必需的 part（比如表单字段名不叫 file）。
+     * 不接管同样是 500，接管后是 400 —— 这是调用方拼错了请求，不是服务端故障。
+     */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingPart(
+            MissingServletRequestPartException exception) {
+
+        log.warn("Missing multipart part: {}", exception.getRequestPartName());
+
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(
+                        ErrorCode.VALIDATION_ERROR.getCode(),
+                        ErrorCode.VALIDATION_ERROR.getMessage(),
+                        RequestContext.getRequestId()));
+    }
+
+    /**
+     * 请求的 Content-Type 与接口声明的不一致（例如往 multipart 接口发 JSON）。
+     * 同样是协议层错误，回 415 而不是 500。
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(
+            HttpMediaTypeNotSupportedException exception) {
+
+        return ResponseEntity
+                .status(ErrorCode.UNSUPPORTED_MEDIA_TYPE.getHttpStatus())
+                .body(ApiResponse.error(
+                        ErrorCode.UNSUPPORTED_MEDIA_TYPE.getCode(),
+                        ErrorCode.UNSUPPORTED_MEDIA_TYPE.getMessage(),
                         RequestContext.getRequestId()));
     }
 

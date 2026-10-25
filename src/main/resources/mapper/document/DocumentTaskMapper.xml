@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  DocumentTaskMapper 的 SQL。
+
+  document_tasks 没有 deleted 列，所以这里不需要补 AND deleted = 0；
+  但 updated_at 仍必须手动写（MetaObjectHandler 不覆盖手写 XML）。
+  所有状态变更都是"带期望状态的 CAS"，WHERE 里的 status 条件就是并发控制点。
+-->
+<mapper namespace="com.knowledgehub.document.task.mapper.DocumentTaskMapper">
+
+    <!--
+      领取（CAS）：只从 PENDING 领取。attempt_count + 1 与状态变更在同一条 SQL 里
+      原子完成，避免"先读再写"造成的计数丢失。
+    -->
+    <update id="claim">
+        UPDATE document_tasks
+        SET status        = 'PROCESSING',
+            attempt_count = attempt_count + 1,
+            updated_at    = #{updatedAt}
+        WHERE id = #{id}
+          AND status = 'PENDING'
+    </update>
+
+    <update id="succeed">
+        UPDATE document_tasks
+        SET status       = 'SUCCEEDED',
+            last_error   = NULL,
+            available_at = NULL,
+            updated_at   = #{updatedAt}
+        WHERE id = #{id}
+          AND status = 'PROCESSING'
+    </update>
+
+    <update id="scheduleRetry">
+        UPDATE document_tasks
+        SET status       = 'RETRY_WAIT',
+            available_at = #{availableAt},
+            last_error   = #{lastError},
+            updated_at   = #{updatedAt}
+        WHERE id = #{id}
+          AND status = 'PROCESSING'
+    </update>
+
+    <update id="fail">
+        UPDATE document_tasks
+        SET status       = 'FAILED',
+            last_error   = #{lastError},
+            available_at = NULL,
+            updated_at   = #{updatedAt}
+        WHERE id = #{id}
+          AND status = 'PROCESSING'
+    </update>
+
+    <update id="markPending">
+        UPDATE document_tasks
+        SET status       = 'PENDING',
+            available_at = NULL,
+            updated_at   = #{updatedAt}
+        WHERE id = #{id}
+          AND status = 'RETRY_WAIT'
+    </update>
+
+    <!--
+      扫描器的两个查询。LIMIT 用参数而不是写死：
+      单次扫描处理的任务数上限应该可调，写死会导致扫描器在积压时一次捞出全部任务。
+    -->
+    <select id="selectRetryable" resultType="com.knowledgehub.document.task.entity.DocumentTask">
+        SELECT id,
+               document_id,
+               idempotency_key,
+               status,
+               attempt_count,
+               max_attempts,
+               available_at,
+               last_error,
+               created_at,
+               updated_at
+        FROM document_tasks
+        WHERE status = 'RETRY_WAIT'
+          AND available_at &lt;= #{now}
+        ORDER BY available_at ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectOrphanPending" resultType="com.knowledgehub.document.task.entity.DocumentTask">
+        SELECT id,
+               document_id,
+               idempotency_key,
+               status,
+               attempt_count,
+               max_attempts,
+               available_at,
+               last_error,
+               created_at,
+               updated_at
+        FROM document_tasks
+        WHERE status = 'PENDING'
+          AND updated_at &lt;= #{before}
+        ORDER BY updated_at ASC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

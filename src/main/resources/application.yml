@@ -22,6 +22,37 @@ spring:
     locations: classpath:db/migration
     validate-on-migrate: true
 
+  rabbitmq:
+    host: ${RABBITMQ_HOST:192.168.60.130}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:knowledgehub}
+    password: ${RABBITMQ_PASSWORD:knowledgehub}
+    # 消息是文档处理的触发信号，投递可靠性优先：生产者确认 + 消费者手动 ack。
+    # publisher-confirm-type=correlated：每发一条消息拿到一个确认回执，
+    #   发布失败（broker 拒绝、路由不到队列）能被业务代码感知并处理，
+    #   而不是"以为发出去了、任务却永远卡在 PENDING"。
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    listener:
+      simple:
+        # 手动 ack：处理成功才确认，失败走重试/死信。自动 ack 会在消费方法
+        # 抛异常前就把消息从队列移除，重试机制直接失效。
+        acknowledge-mode: manual
+        # 每次预取 1 条：配合手动 ack，"处理完再取下一批"，
+        #   避免一个消费者囤积大量消息后崩溃，这些消息全部 requeue 造成重复处理。
+        prefetch: 1
+
+  # 上传体积上限。这里不写死 20MB，而是引用 knowledgehub.upload.max-file-size：
+  # 同一份上限有两个消费者（Servlet 容器的 multipart 解析器 + Service 里的二次校验），
+  # 两处各写一个字面量，改一处忘一处就会出现"容器放行、业务拒绝"或反过来。
+  servlet:
+    multipart:
+      max-file-size: ${knowledgehub.upload.max-file-size:20MB}
+      max-request-size: ${knowledgehub.upload.max-request-size:25MB}
+      # 0 = 一律先落磁盘临时文件，不占堆内存。20MB × 并发 10 就是 200MB 堆，
+      # 而 transferTo 到文件在同一个磁盘上是零拷贝的重命名，成本远低于 OOM 风险。
+      file-size-threshold: 0
+
 mybatis-plus:
   # XML 与注解混用：BaseMapper 覆盖不到的 SQL 放这里
   mapper-locations: classpath*:/mapper/**/*.xml
@@ -48,6 +79,44 @@ knowledgehub:
     secret: ${JWT_SECRET:dev-only-secret-please-override-in-production-32bytes}
     access-token-ttl: PT15M
     refresh-token-ttl: P7D
+
+  # 上传限制。max-file-size 同时被 spring.servlet.multipart 引用，别在两处分别改
+  upload:
+    max-file-size: 20MB
+    # 请求体上限比单文件大 5MB：multipart 除了文件还有 boundary、其他 part 和表单字段，
+    # 两者设成相等会导致"文件没超但请求超"的诡异 413。
+    max-request-size: 25MB
+    # 单个知识库的文档数量上限。500 是产品口径（一个知识库对应一个业务主题，
+    # 超过这个量检索质量必然下降，用户应该拆分知识库），不是技术极限。
+    max-documents-per-kb: 500
+
+  storage:
+    # MinIO 的 S3 API 端口是 9000，9001 是控制台，两者不能混用
+    endpoint: ${MINIO_ENDPOINT:http://192.168.60.130:9000}
+    access-key: ${MINIO_ACCESS_KEY:knowledgehub}
+    secret-key: ${MINIO_SECRET_KEY:knowledgehub-minio-secret}
+    bucket: ${MINIO_BUCKET:knowledgehub-docs}
+    # 预签名 URL 有效期 5 分钟：它一旦泄露，任何人在有效期内都能直接下载，
+    # 所以宁短勿长——前端拿到就立刻跳转，5 分钟足够，失效后重新请求即可。
+    presign-ttl: PT5M
+
+  # 文档处理任务的调度参数。
+  task:
+    # 最大尝试次数（含第一次）。3 次之后任务进死信、文档标 FAILED。
+    # 为什么是 3：文档解析的失败大多是"文件损坏"这类确定性失败，重试一次基本能
+    # 区分"瞬时故障（如对象存储抖动）"和"永久故障（文件本身坏）"；3 次在
+    # "别让瞬时抖动误伤"和"别让坏文件重试到天荒地老"之间取平衡。
+    max-attempts: 3
+    # 指数退避基数：第 1 次失败后等 30s，第 2 次等 60s（见 RetryPolicy）。
+    retry-base-delay: PT30S
+    # 退避封顶：无论尝试多少次，单次等待不超过 5 分钟，避免指数爆炸。
+    retry-max-delay: PT5M
+    # 重试扫描器每 30 秒跑一次，把到期的 RETRY_WAIT 任务重新投递。
+    # 它决定了重试的"时间分辨率"：等待时间最多多出这一个扫描周期。
+    retry-scan-interval: PT30S
+    # PENDING 孤儿任务的兜底阈值：任务入队后超过 60 秒仍未被消费（发布失败、
+    # 消息丢失），扫描器会重新投递。正常消费路径远快于这个阈值，不会误触发。
+    orphan-rescan-after: PT60S
 
 springdoc:
   api-docs:

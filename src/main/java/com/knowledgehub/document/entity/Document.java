@@ -40,6 +40,28 @@ public class Document {
     /** 小写扩展名：pdf / md / txt */
     private String docType;
 
+    /**
+     * 对象存储中的 key。第 3 周只建元数据的文档此列为 null，
+     * 所以下载接口必须先判空再签名，否则会签出一个指向不存在对象的 URL。
+     */
+    private String fileKey;
+
+    /** 文件字节数。上传时以落盘后的实际大小为准，不用客户端声明的 Content-Length。 */
+    private Long fileSize;
+
+    /** 服务端探测出的真实 MIME，与浏览器声明的 Content-Type 无关。 */
+    private String contentType;
+
+    /**
+     * 文件内容 SHA-256（小写十六进制）。
+     *
+     * 为什么不放在 MinIO 的 metadata 里而是入库：
+     *   重复上传检测要在"写对象存储之前"完成，此时还查不到对象元数据；
+     *   而且查重是 (kb_id, sha256) 的等值查询，走的是数据库唯一索引，
+     *   放到对象存储里就得逐个 list 比对，成本完全不同。
+     */
+    private String sha256;
+
     /** 取值必须属于 DocumentStatus，由 DocumentStateService 保证 */
     private String status;
 

@@ -110,6 +110,40 @@ public class DocumentStateService {
     }
 
     /**
+     * 幂等推进：若文档已经是目标状态则直接返回，否则走一次正常的 CAS 迁移。
+     *
+     * 为什么需要一个与 transition 不同的"幂等"变体：
+     *   transition 在"当前状态 == 目标状态"时会被状态机拒绝（X→X 不在迁移表里），
+     *   抛 409。这在"用户主动提交重复请求"时是正确行为；
+     *   但 MQ 消费者是 at-least-once 投递，同一条消息可能被消费两次，
+     *   第二次消费时文档可能已经被第一次消费推进到了 PROCESSING。
+     *   此时"已经是目标状态"不是错误，而是"这件事已经做过了"，应该静默通过，
+     *   否则重复投递会制造一堆无意义的 409 告警，甚至把任务误标 FAILED。
+     *
+     * 为什么只是"已经是目标状态就跳过"，而不是"任意状态都吞掉"：
+     *   如果当前是 FAILED 而目标是 PROCESSING，那依然是非法的、必须报错，
+     *   否则会掩盖真实的状态错乱。幂等的范围只到"重复执行同一迁移"，不扩大到
+     *   "跳过一切校验"。
+     */
+    public Document transitionIfNotAlready(
+            Long docId,
+            DocumentStatus target,
+            String errorCode,
+            String errorMessage) {
+
+        Document document = documentMapper.selectById(docId);
+        if (document == null) {
+            throw new BusinessException(
+                    ErrorCode.RESOURCE_NOT_FOUND, "document not found: docId=" + docId);
+        }
+
+        if (target.name().equals(document.getStatus())) {
+            return document;
+        }
+        return transition(docId, target, errorCode, errorMessage);
+    }
+
+    /**
      * 删除流程的两个阶段：先把状态推到 DELETING，再收尾到 DELETED 并写入逻辑删除标记。
      *
      * 为什么拆成两条 SQL 而不是一条 update 直接删：
