@@ -71,6 +71,13 @@ public class SecurityConfig {
                                 "/api/v1/auth/logout").permitAll()
                         // 健康检查给运维探活用，不应要求令牌
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                        // 指标只给管理员（第 11 周收紧）。
+                        // 原来它落在 anyRequest().authenticated() 里，等于任何登录用户
+                        // 都能读到全站端点的调用次数与耗时分布——这既是内部结构泄露
+                        // （能看到还没上线的接口名），也给了一条"低成本探测系统规模"的路径。
+                        // 压测读取 P95 时用管理员令牌，正好复用已有的 role 体系。
+                        .requestMatchers("/actuator/metrics", "/actuator/metrics/**")
+                        .hasRole("ADMIN")
                         .requestMatchers(
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",

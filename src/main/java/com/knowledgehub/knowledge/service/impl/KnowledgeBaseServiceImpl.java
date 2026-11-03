@@ -6,11 +6,14 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.knowledgehub.common.api.PageResult;
 import com.knowledgehub.common.api.SortResolver;
 import com.knowledgehub.common.api.SortSpec;
+import com.knowledgehub.common.cache.CacheLookup;
 import com.knowledgehub.common.exception.BusinessException;
 import com.knowledgehub.common.exception.ErrorCode;
 import com.knowledgehub.document.service.DocumentService;
 import com.knowledgehub.knowledge.acl.KbAccessGuard;
 import com.knowledgehub.knowledge.acl.KbRole;
+import com.knowledgehub.knowledge.cache.KbCacheEntry;
+import com.knowledgehub.knowledge.cache.KnowledgeBaseCache;
 import com.knowledgehub.knowledge.dto.KbCreateRequest;
 import com.knowledgehub.knowledge.dto.KbListRow;
 import com.knowledgehub.knowledge.dto.KbQuery;
@@ -27,6 +30,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
 
@@ -49,6 +54,18 @@ import java.util.List;
  *    两步在同一事务里，理论上顺序无关。但若将来把文档清理改成异步，
  *    先删库会让"库已不可见、文档还在索引里"的窗口被检索链路看到；
  *    先删文档则最坏是"库还在、文档已不可见"，用户看到的是空库，不会读到已删内容。
+ *
+ * 4) 缓存失效为什么必须挂在事务提交之后（第 11 周）。
+ *    如果在方法体里直接 evict，删缓存发生在事务提交之前，存在这个时序：
+ *      T1 本线程 UPDATE 了行（未提交），随即 evict
+ *      T2 另一个线程读缓存未命中，回源 SELECT——它看不到未提交的新值，读到旧值
+ *      T3 该线程把旧值写回缓存
+ *      T4 本线程提交
+ *    结果是缓存里长期留着旧值，直到 TTL 到期。这就是经典的"删缓存早于提交"。
+ *    注册到 afterCommit 后，删除一定发生在新值对其它事务可见之后。
+ *    代价：提交后删缓存仍可能被并发读回填旧值（概率极低，需要"读旧值 → 提交 →
+ *    写缓存"三者恰好交错）。这一步靠 TTL 兜底，不再引入延迟双删——
+ *    延迟双删需要引入延时任务，而它的收益只在极高并发写同一行时才体现。
  */
 @Service
 public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
@@ -59,16 +76,19 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final KbMemberMapper kbMemberMapper;
     private final KbAccessGuard kbAccessGuard;
     private final DocumentService documentService;
+    private final KnowledgeBaseCache knowledgeBaseCache;
 
     public KnowledgeBaseServiceImpl(
             KnowledgeBaseMapper knowledgeBaseMapper,
             KbMemberMapper kbMemberMapper,
             KbAccessGuard kbAccessGuard,
-            DocumentService documentService) {
+            DocumentService documentService,
+            KnowledgeBaseCache knowledgeBaseCache) {
         this.knowledgeBaseMapper = knowledgeBaseMapper;
         this.kbMemberMapper = kbMemberMapper;
         this.kbAccessGuard = kbAccessGuard;
         this.documentService = documentService;
+        this.knowledgeBaseCache = knowledgeBaseCache;
     }
 
     @Override
@@ -124,14 +144,34 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
     @Override
     public KbView get(Long userId, Long kbId) {
+        // 权限永远现查：缓存只存"知识库这一行是什么"，不存"你能不能看"。
+        // 顺序也是刻意的——先校验再读缓存，已删除的库在 Guard 里就 404 了，
+        // 缓存里即使还残留着删除前的快照，也走不到返回那一步。
         KbRole role = kbAccessGuard.requireRole(kbId, userId, KbRole.VIEWER);
+
+        CacheLookup<KbCacheEntry> cached = knowledgeBaseCache.get(kbId);
+        if (cached.hit()) {
+            if (cached.value() == null) {
+                // 命中空值标记：说明前不久有人查过这个 id 且库里没有（或已被删）。
+                // 直接 404，不再回源——这正是空值缓存的存在意义。
+                throw new BusinessException(
+                        ErrorCode.RESOURCE_NOT_FOUND,
+                        "kb not found (negative cached): kbId=" + kbId);
+            }
+            log.debug("kb cache hit: kbId={}", kbId);
+            return KbView.from(cached.value(), role.name());
+        }
+
         KnowledgeBase kb = knowledgeBaseMapper.selectById(kbId);
         if (kb == null) {
-            // Guard 已经保证"存在且未删除"，这里是防御性检查：
-            // 万一将来有人绕过 Guard 直接调本方法，也能得到 404 而不是 NPE。
+            // Guard 已经保证"存在且未删除"，走到这里说明是并发删除后的时间窗。
+            // 写入空值标记，让这个窗口内的后续请求不必再打数据库。
+            knowledgeBaseCache.putMissing(kbId);
             throw new BusinessException(
                     ErrorCode.RESOURCE_NOT_FOUND, "kb not found: kbId=" + kbId);
         }
+
+        knowledgeBaseCache.put(KbCacheEntry.from(kb));
         return KbView.from(kb, role.name());
     }
 
@@ -157,6 +197,8 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                     "knowledge base name already exists: ownerId=" + userId + ", name=" + name);
         }
 
+        evictAfterCommit(kbId);
+
         log.info("kb updated: kbId={}, operatorId={}", kbId, userId);
         return KbView.from(kb, role.name());
     }
@@ -179,7 +221,31 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                     ErrorCode.RESOURCE_NOT_FOUND, "kb not found: kbId=" + kbId);
         }
 
+        evictAfterCommit(kbId);
+
         log.info("kb deleted: kbId={}, operatorId={}", kbId, userId);
+    }
+
+    /**
+     * 把缓存删除推迟到事务提交之后（理由见类注释第 4 条）。
+     *
+     * 为什么还要判断 isSynchronizationActive：
+     *   本方法在标了 @Transactional 的方法里被调用，正常情况下一定有活动事务。
+     *   但如果将来有人把 update/delete 从事务里拆出来（或改成编程式事务忘了启），
+     *   直接调 registerSynchronization 会抛 IllegalStateException。
+     *   这里降级为"立刻删"，语义变成"最佳努力"，而不会把一次正常更新变成 500。
+     */
+    private void evictAfterCommit(Long kbId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    knowledgeBaseCache.evict(kbId);
+                }
+            });
+        } else {
+            knowledgeBaseCache.evict(kbId);
+        }
     }
 
     private boolean nameExists(Long ownerId, String name) {

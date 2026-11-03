@@ -159,9 +159,57 @@ services:
       - https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-8.17.8.zip
     restart: "no"
 
+  # ---------------------------------------------------------------------------
+  # Redis 7（第 11 周）：缓存 / 幂等 / 限流。
+  #
+  # 为什么设 requirepass 而不是留空：
+  #   "本地没密码也能跑"的习惯会一路带到生产——部署时忘了设，Redis 就变成一个
+  #   任何内网机器都能读写的键值库（写进去的幂等状态直接可篡改）。
+  #   在 compose 里就设上、application.yml 里也必须显式读 REDIS_PASSWORD，
+  #   开发与生产的配置形状一致，少一次"上线前才想起来"。
+  #
+  # 为什么不开 appendonly：
+  #   本周存的三类数据全是"丢了不影响业务正确性"的派生数据：缓存可重建、
+  #   幂等记录丢了最多让同一请求执行两次、令牌桶归零等于限流窗口重置。
+  #   开 AOF 会让每个写命令多一次磁盘刷写，本地压测时磁盘 IO 会污染延迟数据。
+  #   默认的 RDB 快照保留即可（重启后缓存与令牌数能回来一部分，无副作用）。
+  #
+  # maxmemory + allkeys-lru：
+  #   不设上限时 Redis 会一直吃内存直到 OOM killer 干掉容器；设成 noeviction 则在写满后
+  #   直接报错，把"缓存写不进去"变成接口 500。allkeys-lru + 256mb 之后，内存满时淘汰
+  #   最久未用的 key，表现是"命中率下降"而不是"服务报错"——降级方向选对了。
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7
+    container_name: knowledgehub-redis
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:-knowledgehub}
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      # 宿主用 6380：本地装了 Redis 的开发机常见 6379 已被占用，直接映射会端口冲突。
+      # 应用通过 REDIS_PORT=6380 连进来（application.yml 已支持）。
+      - "6380:6379"
+    volumes:
+      # 命名卷挂 /data：RDB 快照落在卷里，容器重建后缓存与令牌数不会全部归零。
+      # 不用 bind mount 是因为 Windows 下的路径映射会带来文件权限问题（与 mysql 卷同理）。
+      - redis-data:/data
+    healthcheck:
+      # 带密码的 ping：只测端口可连不够，密码配错时端口照样通、命令全部 NOAUTH。
+      # 依赖方（compose 的 depends_on / 压测脚本）用这个健康位判断"能不能真正用"。
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-knowledgehub}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   mysql-data:
   minio-data:
   rabbitmq-data:
   es-data:
   es-plugins:
+  redis-data:

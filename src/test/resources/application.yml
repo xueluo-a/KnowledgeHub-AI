@@ -138,6 +138,26 @@ knowledgehub:
       min-hits: 1
       history-turns: 3
 
+  # 第 11 周：限流与幂等默认关闭。
+  #
+  # 为什么默认关：
+  #   它们是"全局生效的准入控制"，一开就影响所有已有测试。举两个具体的坑：
+  #     1) MockMvc 里所有请求的 remoteAddr 都是 127.0.0.1，
+  #        认证类规则按 IP 分桶，于是"别的测试类刚登录过几次"会把登录额度耗掉，
+  #        表现是毫不相干的测试随机收到 429；
+  #     2) 自动去重窗口按 (userId + path + body) 生成，
+  #        @Transactional 测试回滚后自增 id 可能被复用，两次"不同"的测试
+  #        会撞进同一个 key 里，表现是随机 409。
+  #   这两类失败都是随机复现、极难定位的，不如让受影响的测试显式打开
+  #   （见 AdmissionControlIntegrationTest / TokenBucketRateLimiterIntegrationTest
+  #   上的 @SpringBootTest(properties = ...)）。
+  #   代价：默认配置下"忘了开关"的风险存在，所以那两个测试类里
+  #   第一个断言就是"功能确实生效了"，避免开关没打开却全绿。
+  rate-limit:
+    enabled: false
+  idempotency:
+    enabled: false
+
 logging:
   level:
     root: WARN

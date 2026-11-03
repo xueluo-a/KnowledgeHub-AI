@@ -114,6 +114,28 @@
 			<artifactId>spring-boot-starter-jdbc</artifactId>
 		</dependency>
 
+		<!--
+		  Redis 客户端（spring-data-redis + Lettuce）。第 11 周的三件事都建在它上面：
+		    缓存    —— 知识库基础信息 Cache-Aside，减少重复单行查询；
+		    幂等    —— SETNX + TTL 记录"这个请求正在/已经执行过"；
+		    限流    —— Lua 脚本原子地做令牌桶的取令牌与补充。
+		  为什么是 Lettuce 而不是 Jedis：
+		    Boot 3 的默认客户端就是 Lettuce，引这个 starter 零配置即可用；Jedis 需要自己配
+		    连接池、且它是同步阻塞的，被一个慢命令占住就占用线程。本项目所有 Redis 调用都是
+		    简单命令 + 微秒级返回，Lettuce 的异步能力其实用不上——选它的真正理由是"默认、
+		    不用额外依赖、不用自己管连接池"，而不是"性能更好"。
+		  为什么不用 Spring Cache 抽象（@Cacheable）：
+		    @Cacheable 的失效时机由注解决定，而本周最关键的判断恰恰是"事务提交之后再删缓存"
+		    （见 KnowledgeBaseServiceImpl 的 evictAfterCommit）。用注解要么改成 @CacheEvict(beforeInvocation=false)
+		    这类隐晦写法，要么写死一个 CacheManager 行为。手写一层薄薄的门面（KnowledgeBaseCache）
+		    比调注解的隐藏参数更好审查。第 11 周不引 spring-boot-starter-cache。
+		  版本由 spring-boot-dependencies BOM 统一管理，这里不写 version。
+		-->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis</artifactId>
+		</dependency>
+
 		<!-- MyBatis-Plus：聚合包已自带 mybatis-plus-jsqlparser-4.9，分页插件无需额外依赖 -->
 		<dependency>
 			<groupId>com.baomidou</groupId>

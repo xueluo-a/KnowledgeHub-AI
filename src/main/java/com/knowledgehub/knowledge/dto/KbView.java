@@ -47,4 +47,24 @@ public record KbView(
                 kb.getCreatedAt(),
                 kb.getUpdatedAt());
     }
+
+    /**
+     * 缓存命中走这条路（第 11 周）：缓存快照 + 本次请求现查到的角色。
+     *
+     * 为什么是两个独立的入参而不是把角色塞进缓存条目：
+     *   角色是按 (kbId, userId) 二维确定的，缓存条目是按 kbId 索引的一维对象。
+     *   把角色并进缓存只有两种结果——缓存退化成二维（每人一份，命中率崩塌），
+     *   或者把别人的角色发给当前用户（越权）。
+     *   所以角色永远由 KbAccessGuard 现查，缓存只负责"知识库这一行是什么"。
+     */
+    public static KbView from(com.knowledgehub.knowledge.cache.KbCacheEntry entry, String myRole) {
+        return new KbView(
+                entry.id(),
+                entry.ownerId(),
+                entry.name(),
+                entry.description(),
+                myRole,
+                entry.createdAt(),
+                entry.updatedAt());
+    }
 }
