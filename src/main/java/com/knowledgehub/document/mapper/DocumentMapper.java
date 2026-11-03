@@ -82,4 +82,20 @@ public interface DocumentMapper extends BaseMapper<Document> {
             @Param("kbId") Long kbId,
             @Param("deletedStatus") String deletedStatus,
             @Param("updatedAt") LocalDateTime updatedAt);
+
+    /**
+     * 索引版本号 +1，返回影响行数（第 8 周新增）。
+     *
+     * 为什么用 "doc_version = doc_version + 1" 而不是"先查出旧值再加一写回"：
+     *   后者是读-改-写，两个并发的重建请求会读到同一个旧值，都写回 v+1，
+     *   结果两批索引带着同一个版本号——版本号就失去了"区分先后"的能力。
+     *   在 SQL 里做自增，MySQL 的行锁保证两次 +1 串行，得到的版本号必然不同。
+     *
+     * 为什么要把 updated_at 一起更新：
+     *   手写 SQL 不经过 MetaObjectHandler（见接口注释）。
+     *   而且"版本变了"本身就是一次有意义的修改，updated_at 应该反映它。
+     *
+     * 不做软删除过滤之外的额外校验：调用方（ReindexService）已经确认过文档存在且可访问。
+     */
+    int bumpDocVersion(@Param("id") Long id, @Param("updatedAt") LocalDateTime updatedAt);
 }

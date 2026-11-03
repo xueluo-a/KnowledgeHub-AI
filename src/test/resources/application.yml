@@ -1,35 +1,54 @@
+# 集成测试配置（第 8 周重写）。
+#
+# 与生产 application.yml 的差异只有三处，且每处都有明确理由：
+#   1) 数据源 / ES / MinIO 的地址不写在这里，由 IntegrationTestSupport 的
+#      @DynamicPropertySource 注入容器实际端口（容器端口是随机的，写死必然失败）；
+#   2) 分词器用 standard：官方 ES 镜像不带 IK 插件，写 ik_max_word 会建索引失败。
+#      测试不验证分词质量（那是第 10 周评测在真实环境做的事）；
+#   3) 向量维度压到 64：1536 维会让每个 chunk 的向量占 6KB，纯属浪费。
+#      维度只要"写入与查询一致"就能验证全部逻辑。
+#
+# 其余参数与生产同值或同语义——测试跑的是同一套 Flyway 脚本、同一个 MyBatis XML、
+# 同一套状态机与调度参数，不存在"测试环境和线上环境行为不同"的隐性差异。
+
 spring:
   datasource:
-    # 内存库 + MySQL 兼容模式：直接执行 src/main/resources/db/migration 下与生产同源的脚本
-    # DB_CLOSE_DELAY=-1：连接全部关闭后不销毁内存库，否则同一测试里第二次取连接会拿到空库
-    url: jdbc:h2:mem:knowledgehub_test;MODE=MySQL;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password:
+    # url / username / password 由 Testcontainers 动态注入
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: KnowledgeHubTestPool
+      # 池子调小：测试是串行跑用例，10 个连接只会让"连接泄漏"这类问题被掩盖得更久。
+      # 4 个连接足够，且一旦某处忘了关连接，很快就暴露成超时。
+      maximum-pool-size: 4
+      minimum-idle: 1
+
   flyway:
     enabled: true
     locations: classpath:db/migration
-    # 测试库每次都是全新的，不需要 baseline；关掉才能保证 V1~V4 真的被执行过
+    # 容器每次都是全新库，不需要 baseline；关掉才能保证 V1~V8 真的都被执行过
     baseline-on-migrate: false
+    validate-on-migrate: true
+
   servlet:
     multipart:
       # 测试里要构造"超限"的请求，所以上限比生产小得多：
-      # 传 20MB 的假文件跑 CI 是浪费，2MB 就足够触发 413 分支
+      # 传 20MB 的假文件是浪费，2MB 就足够触发 413 分支
       max-file-size: 2MB
       max-request-size: 3MB
       file-size-threshold: 0
 
   rabbitmq:
+    # 测试不起 broker：@RabbitListener 容器关掉，否则上下文刷新时会不停重连。
+    # 消费调度逻辑通过直接调用 DocumentTaskProcessor 验证，不经过 broker
+    # （这正是第 5 周把"纯逻辑"与"@RabbitListener 薄壳"拆开的目的）。
     listener:
       simple:
-        # 测试不连真实 RabbitMQ：关掉 listener 容器的启动，
-        # 否则 @RabbitListener 会在 context 刷新时尝试连接 broker 并不断重试。
-        # 消费调度逻辑通过直接调用 DocumentTaskProcessor 验证，不经过 broker。
         auto-startup: false
 
 mybatis-plus:
   # 与生产同一份 mapper XML 目录，测试跑的 SQL 就是线上跑的 SQL
   mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.knowledgehub
   configuration:
     map-underscore-to-camel-case: true
   global-config:
@@ -46,29 +65,82 @@ knowledgehub:
     secret: test-only-secret-key-for-knowledgehub-ai-unit-tests-32
     access-token-ttl: PT15M
     refresh-token-ttl: P7D
+
   upload:
     # 与上面的 multipart 上限保持一致：两处不一致正是要避免的配置漂移
     max-file-size: 2MB
     max-request-size: 3MB
     max-documents-per-kb: 500
+
   storage:
-    # 测试不会真的连 MinIO：集成测试用内存实现替换了 ObjectStorage，
-    # 这里只是为了让 StorageProperties 的 @NotBlank 校验能通过（否则容器起不来）
-    endpoint: http://127.0.0.1:9000
-    access-key: test-access-key
-    secret-key: test-secret-key
-    bucket: knowledgehub-test
+    # endpoint / bucket / 凭证由 IntegrationTestSupport 动态注入（指向 MinIO 容器）
     presign-ttl: PT5M
+
   task:
-    # 测试用小退避时间：退避是纯函数计算，测试只断言"等待时长"而不真的 sleep，
-    # 这里取整秒方便断言（见 RetryPolicyTest）。
+    # 退避是纯函数计算，测试只断言"等待时长"而不真的 sleep，
+    # 这里取整秒方便断言（见 RetryPolicyTest）
     max-attempts: 3
     retry-base-delay: PT1S
     retry-max-delay: PT2S
     retry-scan-interval: PT1S
     orphan-rescan-after: PT1S
 
+  chunking:
+    # 与生产同值：切分行为本身就是被测对象（第 6 周的 TextChunkerTest 直接断言切分结果），
+    # 改小会让"按标题切 / 按长度硬切"的边界用例失去意义
+    version: v1
+    target-chars: 800
+    max-chars: 1200
+
+  retrieval:
+    index-name: knowledgehub-chunks-test
+    index:
+      # standard 而不是 ik_*：官方 ES 镜像不带 IK 插件，写 ik_max_word 建索引就失败
+      content-analyzer: standard
+      search-analyzer: standard
+    embedding:
+      # 假的 key 只为让 RetrievalConfig 的"必须有 key"校验通过。
+      # 实际注入的是 FixedEmbeddingConfig 提供的确定性实现（@Primary），不会发任何网络请求。
+      api-key: test-key-not-used
+      model: test-fixed-embedding
+      dimension: 64
+      batch-size: 8
+    search:
+      default-top-k: 10
+      max-top-k: 50
+      rrf-k: 60
+      num-candidates-multiplier: 10
+
+  chat:
+    llm:
+      # 假的 key 只为让 ChatConfig 的"必须有 key"启动校验通过。
+      # ChatConfig 在装配阶段就要求 key 非空（问答是核心能力，不能"能启动但不工作"），
+      # 所以测试即使从不调用真实模型也必须给一个值。
+      # 需要断言问答链路的测试会注入替换掉 ChatCompletionClient（见测试侧配置），
+      # 因此这里不会发出任何网络请求。
+      api-key: test-key-not-used
+      model: test-fixed-chat
+      # 重试参数压到最小：万一某个用例意外触发了真实调用，也不该让测试等十几分钟。
+      # max-attempts 取 1 表示根本不重试，所以 retry-backoff 实际不会生效；
+      # 但仍给一个非零值——spring-retry 的 builder 对 0 间隔的行为没有明确保证，
+      # 用 1 秒换来"配置本身永远合法"，比省下这一点点更有价值。
+      max-attempts: 1
+      retry-backoff: PT1S
+      connect-timeout: PT1S
+      read-timeout: PT2S
+    rag:
+      # 与生产同值：上下文裁剪与编号规则本身就是被测对象
+      # （ContextAssemblerTest / RagPromptBuilderTest 直接断言"留下哪几条、编号是几"），
+      # 改小会让"条数上限 vs 字符上限"这两条规则互相掩盖。
+      top-k: 10
+      max-context-chunks: 8
+      max-context-chars: 6000
+      min-hits: 1
+      history-turns: 3
+
 logging:
   level:
     root: WARN
     com.knowledgehub: INFO
+    # Flyway 的迁移日志在排查"哪个脚本没跑"时是关键信息，单独放开
+    org.flywaydb: INFO

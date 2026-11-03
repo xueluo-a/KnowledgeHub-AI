@@ -92,4 +92,26 @@ public interface DocumentService {
      *   用注释标明调用方责任即可。
      */
     void markAllDeletedByKb(Long kbId);
+
+    /**
+     * 内部使用：按 id 取文档元数据，**不做权限校验**。
+     *
+     * 为什么需要一个不做权限校验的入口：
+     *   第 7 周的索引流程跑在 MQ 消费者线程里，没有"当前登录用户"——
+     *   它处理的是"系统自己的任务"，不是某个用户的请求。此时用 get(userId, docId)
+     *   根本没法传 userId（传个假 id 更糟：等于用某个用户的身份去读别人的文档）。
+     *
+     * 为什么这个"后门"是安全的：
+     *   调用方只有索引链路（retrieval 模块的 ChunkIndexService），它不对外暴露任何接口；
+     *   文档的可见性由**检索侧的 filter** 保证（按 kbIds 过滤），
+     *   而不是靠"谁能读文档元数据"。写入侧只要保证"写的是真实存在的文档"就够了。
+     *
+     * 命名为什么带 ForIndexing 而不是 getInternal：
+     *   前者把"谁在调、为什么不需要权限"直接写在方法名上，后来的人 add 调用方时
+     *   会先看一眼名字，不至于顺手把它用在对外接口里。
+     *
+     * @throws com.knowledgehub.common.exception.BusinessException
+     *         RESOURCE_NOT_FOUND(404) 文档不存在或已软删除
+     */
+    DocumentView getForIndexing(Long docId);
 }

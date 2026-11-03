@@ -5,6 +5,8 @@ import com.knowledgehub.document.task.dto.TaskMessage;
 import com.knowledgehub.document.task.entity.DocumentTask;
 import com.knowledgehub.document.task.mapper.DocumentTaskMapper;
 import com.knowledgehub.document.task.support.TestTaskConfig;
+import com.knowledgehub.support.FixedEmbeddingConfig;
+import com.knowledgehub.support.IntegrationTestSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  */
 @SpringBootTest
 @Transactional
-@Import(TestTaskConfig.class)
-class DocumentTaskServiceTest {
+@Import({TestTaskConfig.class, FixedEmbeddingConfig.class})
+class DocumentTaskServiceTest extends IntegrationTestSupport {
 
     @Autowired
     private DocumentTaskService documentTaskService;

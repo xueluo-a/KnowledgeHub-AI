@@ -25,4 +25,20 @@
           AND kb.deleted = 0
     </select>
 
+    <!--
+      检索用的"可访问知识库 id 列表"。
+      与上面同一条防线：必须 JOIN knowledge_bases 且要求 deleted = 0，
+      否则被软删除的知识库里的 chunk 仍会出现在检索结果里（内容越权）。
+      只返回 id：调用方只拿它拼 ES 的 terms filter，不需要角色信息。
+      DISTINCT 是防御性的：kb_members 上的唯一索引保证 (kb_id, user_id) 不重复，
+      但一旦将来加了"多角色行"之类的东西，去重能避免 terms 里出现重复值。
+    -->
+    <select id="selectAccessibleKbIds" resultType="java.lang.Long">
+        SELECT DISTINCT m.kb_id
+        FROM kb_members m
+                 JOIN knowledge_bases kb ON kb.id = m.kb_id
+        WHERE m.user_id = #{userId}
+          AND kb.deleted = 0
+    </select>
+
 </mapper>

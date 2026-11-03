@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.knowledgehub.document.chunk.mapper.DocumentChunkMapper">
+
+    <!--
+      批量插入。deleted 直接写 0（新 chunk 必然存活），不走实体的 @TableLogic，
+      因为 @TableLogic 只作用于 MP 自动生成的 SQL，手写 XML 完全失效。
+    -->
+    <insert id="batchInsert">
+        INSERT INTO document_chunks
+            (document_id, kb_id, chunk_index, content, content_hash,
+             chunking_version, page_start, page_end, deleted)
+        VALUES
+        <foreach collection="chunks" item="c" separator=",">
+            (#{c.documentId}, #{c.kbId}, #{c.chunkIndex}, #{c.content},
+             #{c.contentHash}, #{c.chunkingVersion}, #{c.pageStart}, #{c.pageEnd}, 0)
+        </foreach>
+    </insert>
+
+    <!--
+      级联软删某文档的全部存活 chunk。
+      deleted = id 表示"删除标记 = 行 id"，与第 3 周 documents 的软删除方案一致，
+      这样"重解析后插入同名顺序的新 chunk"不会与已软删的旧行在唯一索引上冲突。
+    -->
+    <update id="softDeleteByDocumentId">
+        UPDATE document_chunks
+        SET deleted = id, updated_at = #{updatedAt}
+        WHERE document_id = #{documentId} AND deleted = 0
+    </update>
+
+    <!-- 级联软删某知识库的全部存活 chunk（第 8 周删库级联清理用） -->
+    <update id="softDeleteByKbId">
+        UPDATE document_chunks
+        SET deleted = id, updated_at = #{updatedAt}
+        WHERE kb_id = #{kbId} AND deleted = 0
+    </update>
+
+</mapper>

@@ -43,34 +43,23 @@ services:
   #   容器化后重启即丢失（没挂 volume 的话）。对象存储天然共享且可预签名直出。
   # ---------------------------------------------------------------------------
   minio:
-    # 本地开发用 latest；要复现环境必须钉版本：
-    #   docker inspect --format='{{index .RepoDigests 0}}' minio/minio:latest
-    # 然后把 latest 换成 digest，否则某天拉到的镜像行为变了，排查方向会全错
-    image: minio/minio:latest
+    # image: minio/minio:latest  # 注释掉旧的
+    image: pgsty/silo:latest     # 使用社区维护的 Silo 镜像
     container_name: knowledgehub-minio
     environment:
-      # 这两个是 S3 的 access key / secret key，对应 application.yml 里的
-      # knowledgehub.storage.access-key / secret-key
       MINIO_ROOT_USER: knowledgehub
       MINIO_ROOT_PASSWORD: knowledgehub-minio-secret
     command: server /data --console-address ":9001"
     ports:
-      # 9000 = S3 API（应用走这个），9001 = Web 控制台（人看这个）
       - "9000:9000"
       - "9001:9001"
     volumes:
       - minio-data:/data
     restart: unless-stopped
 
-  # 一次性初始化容器：建 bucket。
-  # 为什么用独立容器而不是在应用启动时 makeBucket：
-  #   应用启动时建桶意味着每个副本、每次重启都做一次"建桶"的外部调用，
-  #   而且 MinIO 没起来时应用会启动失败——基础设施是否就绪不该由业务应用负责。
-  # 为什么用重试循环而不是 healthcheck：
-  #   minio/minio 镜像里既没有 curl 也没有 mc，写不出可用的 healthcheck 命令；
-  #   `mc alias set` 本身就是一次真实连接，成功即代表服务可用，比 healthcheck 更准。
   minio-init:
-    image: minio/mc:latest
+    # image: minio/mc:latest       # 注释掉旧的
+    image: pgsty/mc:latest         # 使用社区维护的 mc 镜像
     container_name: knowledgehub-minio-init
     depends_on:
       - minio
@@ -85,37 +74,94 @@ services:
     restart: "no"
 
   # ---------------------------------------------------------------------------
-  # RabbitMQ：文档异步处理的 MQ。第 5 周引入。
+  # Elasticsearch 8：BM25 全文 + kNN 向量，第 7 周引入。
   #
-  # 端口：
-  #   5672 = AMQP 协议（应用走这个）
-  #   15672 = 管理控制台（人看队列/消息/死信用这个）
-  # 为什么钉 3.13.x 而不是 latest：
-  #   RabbitMQ 镜像的 tag 是"3.x"这种大版本，latest 会跨大版本漂移，
-  #   而队列拓扑声明（exchange/queue 的 durable 参数）在不同大版本间
-  #   默认值可能变化，排查时环境对不上会浪费大量时间。
+  # 为什么单节点 + 关安全认证：
+  #   单机开发不需要集群；ES 8 默认开启 TLS 与账号密码，本地开发配证书是纯负担，
+  #   xpack.security.enabled=false 之后 9200 直接可用 HTTP 访问。
+  #   代价是**绝不能**把这套配置带到有公网入口的环境——它等于把索引裸奔在网络上。
+  #
+  # 为什么钉 8.17.8 而不是 latest：
+  #   IK 分词插件必须与服务端主次版本严格一致（8.17 的插件装不进 8.18），
+  #   用 latest 会让"某天重新拉镜像后插件装不上"变成一个没有线索的故障。
+  #
+  # 为什么 heap 只给 1g：
+  #   ES 官方建议 heap 不超过容器内存的 50% 且不超过 31g（压缩指针上限）。
+  #   VM 上还要跑 MySQL/MinIO/RabbitMQ，1g 够用且不至于把宿主机打爆。
+  #   heap 给太大会让文件系统缓存变少，反而降低检索性能。
   # ---------------------------------------------------------------------------
-  rabbitmq:
-    image: rabbitmq:3.13-management
-    container_name: knowledgehub-rabbitmq
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.8
+    container_name: knowledgehub-elasticsearch
     environment:
-      RABBITMQ_DEFAULT_USER: knowledgehub
-      RABBITMQ_DEFAULT_PASS: knowledgehub
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+      # 锁住内存，避免 heap 被 swap 出去导致 GC 停顿（检索延迟会抖动到秒级）
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "9200:9200"
     volumes:
-      - rabbitmq-data:/var/lib/rabbitmq
+      - es-data:/usr/share/elasticsearch/data
+      # 插件目录用独立 volume 共享给下面的 init 容器：ES 镜像里没有 curl/wget 之外的工具，
+      # 也没有"启动前先装插件"的钩子，所以只能先由另一个容器把插件装进同一个卷。
+      - es-plugins:/usr/share/elasticsearch/plugins
     healthcheck:
-      # rabbitmq-diagnostics 是镜像自带的探活命令，比 ping 端口更可靠：
-      # 端口通了不代表 broker 已经能接收消息
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # _cluster/health 返回 200 只代表节点起来了；
+      # 真正"能接受索引写入"要求 status 不是 red，所以这里还查了 status。
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
       interval: 10s
       timeout: 5s
-      retries: 20
+      retries: 30
+      start_period: 40s
+    depends_on:
+      elasticsearch-ik-init:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # IK 分词插件安装（一次性容器，模式与 minio-init 一致）。
+  #
+  # 为什么必须装 IK：
+  #   ES 内置的 standard 分词器对中文是"按单字切"，"知识库"会变成"知/识/库"三个词。
+  #   BM25 会因此把"知""识""库"当成三个独立查询词，召回一堆包含"知"的无关文档，
+  #   同时把"知识库"这个完整概念的相关性打分稀释掉。中文全文检索不装 IK 基本不可用。
+  #
+  # 为什么不写 Dockerfile 自建镜像：
+  #   自建镜像要么把 Dockerfile 放进 src/main/resources（会被打包进 jar），
+  #   要么把 compose 文件挪到项目根目录（破坏第 1 周定下的位置）。
+  #   用 init 容器 + 共享 volume 达到同样效果，且与已有的 minio-init 是同一个模式，
+  #   维护时只需要理解一种套路。
+  #
+  # 为什么用 infinilabs 的 release 地址而不是 GitHub Release：
+  #   medcl/elasticsearch-analysis-ik 迁移到 infinilabs 后，GitHub 上的版本停在 8.x 早期，
+  #   新版本的产物只在 release.infinilabs.com 发布（实测 GitHub 的 8.17.8 tag 是 404）。
+  # ---------------------------------------------------------------------------
+  elasticsearch-ik-init:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.8
+    container_name: knowledgehub-es-ik-init
+    user: root
+    volumes:
+      - es-plugins:/usr/share/elasticsearch/plugins
+    command:
+      - bin/elasticsearch-plugin
+      - install
+      - --batch
+      - https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-8.17.8.zip
+    restart: "no"
 
 volumes:
   mysql-data:
   minio-data:
   rabbitmq-data:
+  es-data:
+  es-plugins:

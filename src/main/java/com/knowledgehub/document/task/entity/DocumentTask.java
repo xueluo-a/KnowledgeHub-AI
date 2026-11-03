@@ -32,6 +32,18 @@ public class DocumentTask {
 
     private String idempotencyKey;
 
+    /** 取值必须属于 TaskType：决定由哪个处理器执行（PARSE / CLEANUP）。 */
+    private String taskType;
+
+    /**
+     * 本次任务要写入索引的文档版本号（入队时从 documents.doc_version 快照）。
+     *
+     * 为什么在任务行上快照而不是执行时回查文档：见 V7 脚本注释里 T1~T5 的时序。
+     * 一句话——执行时回查会读到"更新的版本"，导致旧内容被贴上最新版本号写进 ES，
+     * 版本比对彻底失效。
+     */
+    private Integer docVersion;
+
     /** 取值必须属于 DocumentTaskStatus，由 DocumentTaskMapper 的 CAS 更新保证。 */
     private String status;
 

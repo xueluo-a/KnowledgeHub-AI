@@ -9,6 +9,8 @@ import com.knowledgehub.document.dto.DocumentCreateRequest;
 import com.knowledgehub.document.dto.DocumentQuery;
 import com.knowledgehub.document.dto.DocumentView;
 import com.knowledgehub.document.dto.DownloadUrlView;
+import com.knowledgehub.document.reindex.ReindexService;
+import com.knowledgehub.document.reindex.dto.ReindexResult;
 import com.knowledgehub.document.service.DocumentService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -46,8 +48,11 @@ public class DocumentController {
 
     private final DocumentService documentService;
 
-    public DocumentController(DocumentService documentService) {
+    private final ReindexService reindexService;
+
+    public DocumentController(DocumentService documentService, ReindexService reindexService) {
         this.documentService = documentService;
+        this.reindexService = reindexService;
     }
 
     @PostMapping("/kbs/{kbId}/documents")
@@ -134,6 +139,49 @@ public class DocumentController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable Long docId) {
         return ApiResponse.success(documentService.retry(currentUserId(principal), docId));
+    }
+
+    /**
+     * 重建单个文档的索引（第 8 周）。
+     *
+     * 为什么状态码是 202 Accepted 而不是 200：
+     *   接口返回时只完成了"受理"——版本号已 +1、任务已入队，
+     *   真正的解析与索引在后台跑。返回 200 会让调用方以为"已经重建完了"，
+     *   紧接着去查检索结果发现还是旧的，从而怀疑接口没生效。
+     *   202 + 返回体里的 accepted/skipped，语义上准确得多。
+     *
+     * 为什么是 POST 而不是 PUT：
+     *   每次调用都会产生一次新的处理（新任务、新版本号），不是幂等的状态设置。
+     *
+     * 与 /retry 的区别：/retry 只接受 FAILED（重新尝试同一次失败），
+     * /reindex 接受 READY 或 FAILED（内容可能不变，也可能因为切分策略/模型变了而变）。
+     */
+    @PostMapping("/documents/{docId}/reindex")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ApiResponse<ReindexResult> reindexDocument(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long docId) {
+        return ApiResponse.success(
+                reindexService.reindexDocument(currentUserId(principal), docId));
+    }
+
+    /**
+     * 重建整个知识库的索引（第 8 周）。
+     *
+     * 路径挂在知识库上（/kbs/{kbId}/reindex）而不是 /documents/reindex?kbId=：
+     *   重建的作用对象是"一个库的派生数据"，kbId 是路径参数而不是可选过滤条件——
+     *   如果做成查询参数，漏传就变成"重建全部"，那是个危险的默认值。
+     *
+     * 权限要求 OWNER，比单文档重建的 EDITOR 更高：全库重建会重写整个库的索引，
+     * 耗时与成本都是量级差异，普通成员不该能触发。
+     */
+    @PostMapping("/kbs/{kbId}/reindex")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ApiResponse<ReindexResult> reindexKnowledgeBase(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long kbId) {
+        return ApiResponse.success(
+                reindexService.reindexKnowledgeBase(currentUserId(principal), kbId));
     }
 
     private static Long currentUserId(UserPrincipal principal) {

@@ -1,5 +1,6 @@
 package com.knowledgehub.document.storage;
 
+import io.minio.GetObjectArgs;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
@@ -78,6 +79,22 @@ public class MinioObjectStorage implements ObjectStorage {
             // 这里再抛会掩盖原始异常，从而丢失真正的故障原因。
             // 代价是可能留下一个孤儿对象，由第 8 周的对账任务清理。
             log.warn("failed to remove object (orphan may remain): key={}", objectKey, e);
+        }
+    }
+
+    @Override
+    public InputStream get(String objectKey) {
+        try {
+            // getObject 返回的流是惰性的：字节在真正 read 时才从 MinIO 拉取，
+            // 所以这里只做一次请求发起，真正的 IO 发生在消费方（解析器）。
+            return client.getObject(GetObjectArgs.builder()
+                    .bucket(properties.getBucket())
+                    .object(objectKey)
+                    .build());
+        } catch (Exception e) {
+            throw new StorageException(
+                    "failed to get object: bucket=" + properties.getBucket()
+                            + ", key=" + objectKey, e);
         }
     }
 

@@ -5,6 +5,8 @@ import com.knowledgehub.knowledge.entity.KbMember;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.List;
+
 /**
  * kb_members 表数据访问。
  *
@@ -29,4 +31,21 @@ public interface KbMemberMapper extends BaseMapper<KbMember> {
      * SQL 见 resources/mapper/knowledge/KbMemberMapper.xml。
      */
     String selectRoleInAliveKb(@Param("kbId") Long kbId, @Param("userId") Long userId);
+
+    /**
+     * 查询用户有权访问的全部知识库 id（第 7 周检索用）。
+     *
+     * 为什么单独一个"列表"方法，而不是先查出全部成员行再在 Java 里过滤：
+     *   检索是高频路径（每次提问都要走），成员行可能包含已删除知识库的残留，
+     *   让数据库只返回"存活知识库的 id"比拉回来一堆再筛更省也更容易保证正确。
+     *
+     * 为什么同样要 JOIN knowledge_bases 并要求 deleted = 0：
+     *   与 selectRoleInAliveKb 同理——软删除不级联删成员行，
+     *   少了这个条件，被删知识库里的 chunk 会继续出现在检索结果里，是直接的内容越权。
+     *
+     * 为什么返回 List<Long> 而不是 List<KbMember>：
+     *   调用方只需要 id 集合，用来拼 ES 的 terms filter。返回实体等于把
+     *   "原来还能读到角色/创建时间"暴露给检索模块，而检索不该关心这些。
+     */
+    List<Long> selectAccessibleKbIds(@Param("userId") Long userId);
 }

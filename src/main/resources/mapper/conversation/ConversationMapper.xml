@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  ConversationMapper 的 SQL。
+
+  与项目里所有手写 XML 一样：@TableLogic 与 MetaObjectHandler 在这里全部失效，
+  所以 deleted = 0 与 updated_at 都要自己写。这不是啰嗦，是第 3 周踩过坑之后
+  定下的规矩——漏掉 deleted 条件会让已删除的会话被"半复活"（行还是删除状态，
+  但字段被改了），漏掉 updated_at 会让它永远停在创建时间。
+-->
+<mapper namespace="com.knowledgehub.conversation.mapper.ConversationMapper">
+
+    <!--
+      只更新 last_message_at、updated_at，以及在给定 title 时更新 title。
+
+      不写 updateById 的理由：updateById 会把实体里所有非 null 字段都写一遍，
+      并发场景下就是"用我读到的旧值覆盖你刚写的新值"。这里每次调用只碰需要的列，
+      并且 last_message_at 的值由调用方传入"当前这次提问的时间"，
+      不存在"先读后写"的窗口。
+
+      title 用 <if> 包住：后续轮次传 null，SQL 里就完全不出现这一列，
+      连"写回原值"这种无意义的行版本变更都不会发生。
+
+      WHERE id = ? AND deleted = 0 影响行数为 0 时，说明会话不存在或已被删除。
+      调用方（ChatService）不把它当错误：消息已经落库成功，
+      会话被并发删除的极端情况下丢失一个时间戳不影响任何正确性判断。
+    -->
+    <update id="touchLastMessage">
+        UPDATE conversations
+        <set>
+            last_message_at = #{lastMessageAt},
+            updated_at      = #{updatedAt},
+            <if test="title != null">
+                title = #{title},
+            </if>
+        </set>
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+</mapper>

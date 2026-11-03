@@ -168,7 +168,20 @@ public class DocumentServiceImpl implements DocumentService {
     @Transactional
     public void delete(Long userId, Long docId) {
         requireAccessible(userId, docId, KbRole.EDITOR);
-        documentStateService.deleteDocument(docId);
+
+        // 第 8 周起删除是两段式的：
+        //   1) 状态先落 DELETING —— 这是对外的承诺"这篇已经在删了"，
+        //      文档立刻从列表里消失，用户不会再看到它；
+        //   2) 真正的清理（ES 文档、chunk 行、原件）交给 CLEANUP 任务，
+        //      因为那三步都是网络 IO，会让删除接口的耗时取决于 ES/MinIO 的响应。
+        // 为什么不在同一步里直接删干净：
+        //   清理失败时文档已经回不到 READY（DELETING 只能到 DELETED），
+        //   如果同步做且失败，用户看到 500 却也没有可恢复的中间态。
+        //   做成任务后失败可重试，重试耗尽进死信，运维能从表里看到"哪篇卡在清理"。
+        documentStateService.markDeleting(docId);
+
+        TaskMessage message = documentTaskService.enqueueCleanup(docId);
+        publishSafely(message, docId);
     }
 
     @Override
@@ -333,6 +346,23 @@ public class DocumentServiceImpl implements DocumentService {
         int affected = documentMapper.softDeleteByKbId(
                 kbId, DocumentStatus.DELETED.name(), LocalDateTime.now(ZoneOffset.UTC));
         log.info("documents cascade deleted: kbId={}, affected={}", kbId, affected);
+    }
+
+    /**
+     * 索引链路专用的元数据读取：不校验权限（理由见接口注释）。
+     *
+     * 仍然要判空：selectById 带 @TableLogic，文档被并发删除时这里会返回 null。
+     * 索引流程拿到 null 必须立刻失败，而不是"跳过索引、把文档标成 READY"——
+     * 那会造出一份"状态是就绪但检索不到"的文档，比直接失败更难排查。
+     */
+    @Override
+    public DocumentView getForIndexing(Long docId) {
+        Document document = documentMapper.selectById(docId);
+        if (document == null) {
+            throw new BusinessException(
+                    ErrorCode.RESOURCE_NOT_FOUND, "document not found: docId=" + docId);
+        }
+        return DocumentView.from(document);
     }
 
     /**

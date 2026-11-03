@@ -2,6 +2,8 @@ package com.knowledgehub.document.task.retry;
 
 import com.knowledgehub.document.task.support.InMemoryTaskMessagePublisher;
 import com.knowledgehub.document.task.support.TestTaskConfig;
+import com.knowledgehub.support.FixedEmbeddingConfig;
+import com.knowledgehub.support.IntegrationTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  */
 @SpringBootTest
 @Transactional
-@Import(TestTaskConfig.class)
-class RetryableTaskScannerTest {
+@Import({TestTaskConfig.class, FixedEmbeddingConfig.class})
+class RetryableTaskScannerTest extends IntegrationTestSupport {
 
     @Autowired
     private RetryableTaskScanner scanner;

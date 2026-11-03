@@ -1,5 +1,6 @@
 package com.knowledgehub.document.storage;
 
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 
@@ -15,9 +16,9 @@ import java.time.Duration;
  *   3) 依赖收敛：只有本包的两个实现类会 import io.minio.*，
  *      minio SDK 的异常类型不会泄漏到业务层。
  *
- * 为什么只有三个方法：
- *   本周只需要"存原件、删原件（补偿用）、给一个短时下载链接"。
- *   不做 list/stat/copy —— 第 8 周做对账时再加，届时按需扩展，
+ * 方法按需增长，不一次性铺开：
+ *   第 4 周只有"存原件、删原件、给下载链接"，第 6 周解析要"读原件"所以加了 get。
+ *   list/stat/copy 这些第 8 周对账才需要的能力，届时再加，
  *   而不是现在先按想象写一堆用不上的方法。
  */
 public interface ObjectStorage {
@@ -40,6 +41,20 @@ public interface ObjectStorage {
      * 如果删除本身再抛"不存在"，原始异常就会被掩盖，日志里只剩一句无关的 no such key。
      */
     void delete(String objectKey);
+
+    /**
+     * 读取对象内容（第 6 周解析文档用）。
+     *
+     * 为什么返回 InputStream 而不是 byte[] 或 Path：
+     *   文档上限 20MB，读进 byte[] 会让每个并发解析任务都占一份堆内存。
+     *   流式返回让"抽取器"按需消费，MinIO 的 getObject 本身就是流式的，
+     *   不需要在中间多一次整体拷贝。调用方负责关闭流（try-with-resources）。
+     *
+     * @param objectKey 对象 key
+     * @return 对象内容的输入流，由调用方关闭
+     * @throws StorageException 对象不存在或读取失败
+     */
+    InputStream get(String objectKey);
 
     /**
      * 生成短时下载链接。

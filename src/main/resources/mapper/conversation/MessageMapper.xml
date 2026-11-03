@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  MessageMapper 的 SQL。
+
+  两个查询共用同一个 resultType（实体类），列名到属性的映射统一由
+  mybatis-plus.configuration.map-underscore-to-camel-case 完成，
+  所以这里必须列出全部列（不能 SELECT *），否则将来加字段时
+  "这个查询要不要带新字段"就成了一件靠猜的事。
+  显式列全部字段，加字段时两处都要改，编译器不会提醒，但 review 时一眼能看到。
+-->
+<mapper namespace="com.knowledgehub.conversation.mapper.MessageMapper">
+
+    <!--
+      "最近 N 条"必须倒序取（LIMIT 作用在倒序结果上），
+      而 prompt 里的历史需要正序（模型按顺序理解对话）。所以套一层派生表再正序排。
+
+      为什么不能直接 ORDER BY id DESC LIMIT n 就返回：那样返回的是倒序列表，
+      调用方每次都要自己 reverse 一次，任何一个调用方忘了 reverse，
+      模型看到的对话就是"先回答后提问"，回答质量会莫名其妙变差且不报错。
+
+      外层 ORDER BY 必须写 t.id 而不是 id：派生表里的别名限定能避免将来
+      加 join 时列名歧义。
+    -->
+    <select id="selectRecent" resultType="com.knowledgehub.conversation.entity.Message">
+        SELECT t.id,
+               t.conversation_id,
+               t.role,
+               t.content,
+               t.retrieval_mode,
+               t.refused,
+               t.refusal_reason,
+               t.hit_count,
+               t.context_char_count,
+               t.model,
+               t.prompt_tokens,
+               t.completion_tokens,
+               t.latency_ms,
+               t.request_id,
+               t.created_at
+        FROM (SELECT m.id,
+                     m.conversation_id,
+                     m.role,
+                     m.content,
+                     m.retrieval_mode,
+                     m.refused,
+                     m.refusal_reason,
+                     m.hit_count,
+                     m.context_char_count,
+                     m.model,
+                     m.prompt_tokens,
+                     m.completion_tokens,
+                     m.latency_ms,
+                     m.request_id,
+                     m.created_at
+              FROM messages m
+              WHERE m.conversation_id = #{conversationId}
+              ORDER BY m.id DESC
+              LIMIT #{limit}) t
+        ORDER BY t.id ASC
+    </select>
+
+    <!--
+      会话详情页：全量按 id 升序。
+      走 (conversation_id, id) 索引，天然有序，不需要 filesort。
+    -->
+    <select id="selectByConversation" resultType="com.knowledgehub.conversation.entity.Message">
+        SELECT m.id,
+               m.conversation_id,
+               m.role,
+               m.content,
+               m.retrieval_mode,
+               m.refused,
+               m.refusal_reason,
+               m.hit_count,
+               m.context_char_count,
+               m.model,
+               m.prompt_tokens,
+               m.completion_tokens,
+               m.latency_ms,
+               m.request_id,
+               m.created_at
+        FROM messages m
+        WHERE m.conversation_id = #{conversationId}
+        ORDER BY m.id ASC
+    </select>
+
+</mapper>

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  MessageSourceMapper 的 SQL。
+
+  两条语句都按"一次往返"设计：
+    写入用多值 INSERT（一条回答最多 8 个引用，逐条插就是 8 次往返）；
+    读取用 IN（一个会话 20 条回答，逐条查就是 20 次往返）。
+  这不是过早优化——引用落库发生在一个短事务里，往返次数直接决定事务持锁时间。
+-->
+<mapper namespace="com.knowledgehub.conversation.mapper.MessageSourceMapper">
+
+    <!--
+      批量插入。
+
+      created_at 由调用方显式传入（#{s.createdAt}）而不是在这里写 NOW()：
+      项目统一由应用侧按 UTC 生成时间，写 NOW() 就把"数据库时区配置正确"
+      变成了业务正确性的隐式前提。手写 XML 不走 MetaObjectHandler，
+      所以这个值必须在 Service 里设好。
+
+      (message_id, citation_no) 上的唯一索引会让重复编号直接抛 DuplicateKeyException。
+      这是刻意的：引用装配逻辑如果有 bug，应该在写入时立刻炸，而不是静默产生
+      两行 [1] 让前端渲染出两个"来源 1"。
+    -->
+    <insert id="insertBatch">
+        INSERT INTO message_sources (message_id,
+                                     citation_no,
+                                     chunk_id,
+                                     document_id,
+                                     kb_id,
+                                     document_name,
+                                     chunk_index,
+                                     page_start,
+                                     page_end,
+                                     quote_text,
+                                     score,
+                                     created_at)
+        VALUES
+        <foreach collection="sources" item="s" separator=",">
+            (#{s.messageId},
+             #{s.citationNo},
+             #{s.chunkId},
+             #{s.documentId},
+             #{s.kbId},
+             #{s.documentName},
+             #{s.chunkIndex},
+             #{s.pageStart},
+             #{s.pageEnd},
+             #{s.quoteText},
+             #{s.score},
+             #{s.createdAt})
+        </foreach>
+    </insert>
+
+    <!--
+      按消息 id 批量查引用。
+
+      排序 (message_id, citation_no) 而不是 (message_id, id)：
+      citation_no 是回答里 [n] 的编号，前端要按 [1][2][3] 顺序渲染。
+      正常情况下两者顺序一致（编号是顺序分配的），但一旦不一致
+      （比如将来支持"重新生成回答"导致编号重排），按 citation_no 排才是对的。
+    -->
+    <select id="selectByMessageIds" resultType="com.knowledgehub.conversation.entity.MessageSource">
+        SELECT ms.id,
+               ms.message_id,
+               ms.citation_no,
+               ms.chunk_id,
+               ms.document_id,
+               ms.kb_id,
+               ms.document_name,
+               ms.chunk_index,
+               ms.page_start,
+               ms.page_end,
+               ms.quote_text,
+               ms.score,
+               ms.created_at
+        FROM message_sources ms
+        WHERE ms.message_id IN
+        <foreach collection="messageIds" item="messageId" open="(" separator="," close=")">
+            #{messageId}
+        </foreach>
+        ORDER BY ms.message_id ASC, ms.citation_no ASC
+    </select>
+
+</mapper>

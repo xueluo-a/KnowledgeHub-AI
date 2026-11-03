@@ -118,6 +118,156 @@ knowledgehub:
     # 消息丢失），扫描器会重新投递。正常消费路径远快于这个阈值，不会误触发。
     orphan-rescan-after: PT60S
 
+  # 文档切分（chunking）参数。
+  chunking:
+    # 切分策略版本号：切分算法或参数变更时递增，旧 chunk 会被第 8 周的重建任务
+    # 识别为"过期"并触发全量重建。它是字符串，因为要能表达"算法换了"这类语义。
+    version: v1
+    # 期望的 chunk 大小（字符数）。约 800 字符 ≈ 中文 500 词，是 RAG 检索里
+    # "上下文够完整、又不把无关内容一起召回"的常用起点；第 10 周评测后按
+    # Recall@5 / MRR 调整，现在给一个工程上合理的初值即可。
+    target-chars: 800
+    # 单个 chunk 的硬上限。合并相邻段落时不得超过这个值；超长的单个段落
+    # 会按句子边界硬切（见 TextChunker）。设成 target 的 1.5 倍，给合并留弹性。
+    max-chars: 1200
+
+  # 检索链路（第 7 周接入，第 8 周去掉 memory / local 两条替身分支）。
+  retrieval:
+    # 单索引：BM25 字段与 dense_vector 字段在同一个 ES 文档里。
+    # 为什么不用"全文索引 + 向量索引"两个：两个索引就要在应用层按 chunk_id join，
+    # 一边写成功一边失败就会产生"只在全文索引里存在的 chunk"，比单索引难维护得多。
+    index-name: knowledgehub-chunks
+
+    # 索引 mapping 的分词器。
+    # 生产必须用 IK：standard 分词器把中文按单字切，"知识库" 变成 知/识/库，
+    # BM25 的 IDF 完全失真，中文检索基本不可用。
+    # 之所以做成可配置：官方 ES 镜像不带 IK 插件，用它跑集成测试时填 standard 才能建索引。
+    # 这不是放松要求——测试本来不验证分词质量（那是第 10 周评测在真实环境做的事）。
+    index:
+      content-analyzer: ${ES_CONTENT_ANALYZER:ik_max_word}
+      search-analyzer: ${ES_SEARCH_ANALYZER:ik_smart}
+
+    elasticsearch:
+      # 与 docker-compose 里的 elasticsearch 服务对应（宿主经 NAT 访问 VM 的 9200）
+      uris:
+        - ${ES_URI:http://192.168.60.130:9200}
+      # docker-compose 关了 xpack.security，所以默认不填用户名；
+      # 一旦开了安全认证，这里必须配，否则请求会被 401。
+      username: ${ES_USERNAME:}
+      password: ${ES_PASSWORD:}
+      # 连接超时 3s：ES 宕机时要快速失败，不能把用户请求挂住。
+      # 默认的 30s 会让一次故障表现为"接口全部超时"，错误率与延迟两个指标一起崩。
+      connect-timeout: PT3S
+      # 读超时 10s：kNN 带 filter 时可能明显慢于纯 BM25，但正常仍在百毫秒级。
+      socket-timeout: PT10S
+      connection-request-timeout: PT3S
+
+    embedding:
+      # 第 8 周起没有"本地哈希向量"这个选项了：那种向量没有语义，
+      # 会让 RAG 看起来跑通、实际答非所问。没有 key 就启动失败，这是刻意的。
+      base-url: ${EMBEDDING_BASE_URL:https://api.openai.com}
+      api-key: ${OPENAI_API_KEY:}
+      model: text-embedding-3-small
+      # 必须与模型实际输出一致：text-embedding-3-small=1536 / -3-large=3072 / bge-m3=1024
+      # 写错不会在配置层报错，而是在 ES 写入时抛 dimension mismatch。
+      dimension: 1536
+      # 批量向量化的每批条数：32 条一次能把 300 个 chunk 的往返次数从 300 降到 10。
+      # 再大就可能撞单请求 token 上限（模型按总 token 计费与限流）。
+      batch-size: 32
+
+    search:
+      # 不传 topK 时的默认条数。10 是 RAG 组上下文的常用规模。
+      default-top-k: 10
+      # topK 上限：防止调用方传 10000 把 ES 打成全表扫。
+      max-top-k: 50
+      # RRF 常数，取论文原值 60（也是 Elastic 官方实现默认值）。
+      # k 越大名次差异越平缓；k=0 时退化成 1/rank，单一引擎的排名噪声会被放大。
+      rrf-k: 60
+      # HNSW 候选倍数：num_candidates = topK * 该值。
+      # 越大召回越准、延迟越高；10 倍是 ES 官方推荐起点，第 11 周压测再调。
+      num-candidates-multiplier: 10
+
+  # RAG 问答链路（第 9 周）。
+  #
+  # 为什么与 retrieval 分开一个节点，而不是塞进 retrieval 下面：
+  #   retrieval 回答"哪些片段相关"（调它的人关心召回率），
+  #   chat 回答"基于这些片段怎么组织回答"（调它的人关心上下文预算与模型行为）。
+  #   两者的调优目标不同，合并会让改召回率的人顺手看到一堆不理解的模型参数。
+  chat:
+    llm:
+      # OpenAI 兼容端点。**不要带 /v1**：Spring AI 自己会拼 /v1/chat/completions，
+      # 填成 https://xxx/v1 会得到 /v1/v1/chat/completions，报 404 且错误信息不指向配置。
+      base-url: ${CHAT_BASE_URL:https://api.openai.com}
+      # 与 embedding 各自独立配：两者用不同厂商是常见组合
+      # （embedding 用便宜的自建服务、chat 用更强的商业模型），只是恰好都遵循 OpenAI 协议。
+      # 未配置时启动即失败——问答是核心能力，"能启动但一问就 503" 比启动失败更难排查。
+      api-key: ${OPENAI_API_KEY:}
+      # 换模型不需要重建索引：索引里存的是 embedding 向量，与 chat 模型无关。
+      model: ${CHAT_MODEL:gpt-4o-mini}
+      # 低温度是 RAG 的硬要求：要的是"忠实于给定材料"，温度越高越容易自由发挥。
+      # 不用 0 是因为部分兼容网关对 temperature=0 有特殊处理，且 0 会让两次调用逐字相同，
+      # 排查"是不是命中缓存"时反而困难。
+      temperature: 0.2
+      # 上限而非目标：1024 ≈ 中文 700~1000 字，够一个带引用的结构化回答。
+      # 设太大模型会写"凑数段落"，设太小会把引用标记截在回答后半段。
+      max-tokens: 1024
+      # 连接超时只管"网络通不通"，与 ES 取同一个值（同一个问题：依赖宕机要快速失败）。
+      connect-timeout: PT3S
+      # 读超时：整个响应的等待上限。正常 3~15 秒，慢模型 30~40 秒，60 秒是"明显不正常"的界限。
+      # 设成 30 秒会误伤慢模型；设成 180 秒会让用户对着转圈等三分钟，期间 Tomcat 线程一直被占着。
+      read-timeout: PT60S
+      # 最多 2 次（含第一次）。**必须显式配**：Spring AI 默认 maxAttempts=10 +
+      # 指数退避（上限 180s），配上 60 秒读超时最坏要等近 19 分钟才返回错误。
+      max-attempts: 2
+      # 固定 1 秒间隔：只重试一次，没有"越退越久"的需求。
+      # 429 的限流窗口通常按秒计，等一秒就能过；等太久用户会以为卡死。
+      retry-backoff: PT1S
+
+    rag:
+      # 召回条数。与 retrieval.search.default-top-k 取同一个值，
+      # 是为了第 10 周评测调参时只有一个变量在动。
+      top-k: 10
+      # 最多拼进 prompt 的条数（"注意力预算"）。小于 top-k 是刻意的：
+      # 有些 chunk 极短（目录、表格碎片），字符预算不触发，但 10 条弱相关内容
+      # 会显著稀释模型对重点的注意力。必须 ≤ top-k，否则这条限制永远不生效（启动时校验）。
+      max-context-chunks: 8
+      # 上下文总字符预算（"token 预算"）。按字符而非 token：精确算 token 要引入
+      # 随模型版本漂移的分词器依赖。中文 1 字符 ≈ 0.6~1 token，按 1:1 保守估算，
+      # 误差方向是"低估可用空间"，属于安全侧。
+      max-context-chars: 6000
+      # 少于这么多条召回就直接拒答、不调模型。1 表示"一条都没有才拒答"。
+      # 设成 2/3 会把"库里只有一段相关内容"这种完全正常的情况误判成拒答。
+      min-hits: 1
+      # 带几轮历史（1 轮 = 1 问 + 1 答）。3 轮覆盖绝大多数追问场景；
+      # 再多会稀释当前问题、多花 token。0 = 单轮模式。
+      history-turns: 3
+
+  # 评测（第 10 周）。
+  #
+  # 为什么单独一个节点，而不是分别复用 retrieval / chat 下的键：
+  #   评测同时读检索参数、上下文参数、切分参数（这些在各自的节点下，通过
+  #   configSnapshot 落库供事后归因），但自己只有四个旋钮：
+  #   题集在哪、语料在哪、要输出哪些 K、并发多少。
+  #   把这四个塞进 retrieval 会让"改召回条数"的人看到一堆评测参数。
+  evaluation:
+    # 题集位置，支持 Spring Resource 前缀。
+    # 日常走 classpath（打进包里，随版本走）；调题集时改成本地文件路径
+    # （file:D:/eval/cases.yaml）就能"改一句、重跑、看指标"，不必重新打包。
+    dataset-location: ${EVAL_DATASET:classpath:evaluation/cases.yaml}
+    corpus-location: ${EVAL_CORPUS:classpath:evaluation/corpus}
+    # 要输出指标的 K 列表。放多个 K 是为了看边际收益：
+    # Recall@1→@5 涨得多说明前几名不够准，@5→@10 几乎不涨说明 topK 再大也没用。
+    # 一次检索取 max(K) 条、内存里按不同 K 截断，所以多配几个 K 不增加查询次数。
+    cutoffs: 1,3,5,10
+    # 单次运行的最大题数。防"题集被误合并成几千题"把成本放大十倍。
+    max-cases: 200
+    # 线程池：1 并发。评测是串行的诊断活动，并发跑两次会让两次检索互相争抢 ES，
+    # 把"延迟"这个观测值搅浑——而延迟正是第 11 周压测要看的指标。
+    # 队列 2 + AbortPolicy：第三个并发提交直接拒绝（409），而不是无限堆积。
+    executor-core-size: 1
+    executor-max-size: 1
+    executor-queue-capacity: 2
+
 springdoc:
   api-docs:
     path: /v3/api-docs

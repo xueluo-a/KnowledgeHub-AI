@@ -144,27 +144,47 @@ public class DocumentStateService {
     }
 
     /**
-     * 删除流程的两个阶段：先把状态推到 DELETING，再收尾到 DELETED 并写入逻辑删除标记。
+     * 删除的第一步：把文档推到 DELETING。
      *
-     * 为什么拆成两条 SQL 而不是一条 update 直接删：
-     *   状态机定义了 DELETING → DELETED 两步。第 5 周起，中间这一步会插入
-     *   "异步清理 ES 文档与对象存储"的任务：文档先对外标记为删除中，
-     *   后台清理完成后再落到 DELETED。本周没有清理链路，两步在同一事务内连续执行，
-     *   外部看不到中间态；把结构先摆好，第 5 周只需把第二步搬到消费者里。
+     * 第 3~7 周这里一步走完 DELETING → DELETED（当时没有清理链路，两步在同一事务里
+     * 连续执行，外部看不到中间态）。第 8 周起中间插入了真实的清理工作——
+     * 删 chunk 行、删 ES 文档、删对象存储原件——这些是网络 IO、会失败、需要重试，
+     * 不能塞进用户请求线程。所以拆成两个方法：
+     *   本方法只做"对外宣布我要删了"（短、纯数据库）；
+     *   收尾由 {@link #finishDelete(Long)} 在清理任务成功之后执行。
+     *
+     * 为什么必须先把状态落成 DELETING 再入队：
+     *   否则"删除请求已受理"和"文档还能被检索到"会同时成立，
+     *   用户删了文件却搜得到内容，这是最直接的越权感知。
+     *   落成 DELETING 之后，检索侧虽然还能查到旧的 ES 文档，
+     *   但文档列表已经不再显示它，且清理任务正在推进——这是一个可解释的中间态。
      */
-    public void deleteDocument(Long docId) {
+    public void markDeleting(Long docId) {
         transition(docId, DocumentStatus.DELETING);
+    }
 
+    /**
+     * 删除的第二步：DELETING → DELETED，并写入逻辑删除标记。
+     *
+     * 调用方只有清理任务处理器（CleanupDocumentTaskHandler）：它已经在 ES 与
+     * 对象存储上做完了清理，才允许把文档落到终态。
+     *
+     * 为什么这条 SQL 里带着 "status = DELETING" 的条件：
+     *   它保证了"只有已经在删除中的文档才能到终态"。清理任务重复执行（MQ 至少一次投递）
+     *   时，第二次会更新 0 行——这是幂等的正确表现，不是错误，所以返回 false 而不是抛异常。
+     *
+     * @return true 表示本次真正完成了收尾；false 表示已经被收尾过（幂等重复执行）
+     */
+    public boolean finishDelete(Long docId) {
         int affected = documentMapper.finishDelete(
                 docId, DocumentStatus.DELETING.name(), DocumentStatus.DELETED.name(), nowUtc());
 
         if (affected == 0) {
-            // 极窄的窗口：刚推到 DELETING 就被另一路删除流程收尾了
-            throw new BusinessException(
-                    ErrorCode.CONFLICT,
-                    "document already being deleted: docId=" + docId);
+            log.info("document already finalized as deleted, skip: docId={}", docId);
+            return false;
         }
         log.info("document deleted: docId={}", docId);
+        return true;
     }
 
     /**

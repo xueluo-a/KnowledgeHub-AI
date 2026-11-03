@@ -1,5 +1,6 @@
 package com.knowledgehub.document.config;
 
+import com.knowledgehub.document.parsing.ChunkingProperties;
 import com.knowledgehub.document.task.config.TaskProperties;
 import com.knowledgehub.document.upload.UploadProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -9,7 +10,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 /**
  * 文档模块的配置装配。
  *
- * 为什么不给 UploadProperties / TaskProperties 直接加 @Component：
+ * 为什么不给 UploadProperties / TaskProperties / ChunkingProperties 直接加 @Component：
  *   配置类上加 @Component 会让它变成普通 Bean，且无法用 @Validated 触发
  *   JSR-303 校验（缺 endpoint、负数配额这类错误会在启动时静默通过）。
  *   @EnableConfigurationProperties 是 Spring Boot 的正式入口：
@@ -23,6 +24,6 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  */
 @Configuration
 @EnableScheduling
-@EnableConfigurationProperties({UploadProperties.class, TaskProperties.class})
+@EnableConfigurationProperties({UploadProperties.class, TaskProperties.class, ChunkingProperties.class})
 public class DocumentConfig {
 }

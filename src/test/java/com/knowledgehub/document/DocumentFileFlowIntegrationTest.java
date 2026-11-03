@@ -1,8 +1,9 @@
 package com.knowledgehub.document;
 
 import com.jayway.jsonpath.JsonPath;
-import com.knowledgehub.document.support.InMemoryObjectStorage;
-import com.knowledgehub.document.support.TestStorageConfig;
+import com.knowledgehub.document.support.StorageTestSupport;
+import com.knowledgehub.support.FixedEmbeddingConfig;
+import com.knowledgehub.support.IntegrationTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,11 +33,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 上传 / 下载的端到端测试：真实过滤器链、真实 JWT、真实 Flyway 建出来的表。
+ * 上传 / 下载的端到端测试：真实过滤器链、真实 JWT、真实 Flyway 建出来的表、真实 MinIO。
  *
- * 存储换成内存实现（TestStorageConfig），其余全部是真的 —— 这样既验证了
- * Controller → Service → 校验 → Mapper → 数据库 的完整链路，
- * 又不需要在 CI 里跑一个 MinIO 容器。
+ * 第 8 周把存储从内存替身换成了 Testcontainers 起的 MinIO：
+ *   原来那份 InMemoryObjectStorage 的 presignedGetUrl 返回假 URL、
+ *   delete 不幂等、也不校验 key 规则——它验证不了"签名 URL 里到底带了什么参数"
+ *   这件第 4 周的核心承诺。现在断言直接读真实对象与真实签名 URL。
  *
  * 为什么用 @Transactional：
  *   每个方法结束自动回滚，测试之间互不影响。但对象存储不参与事务，
@@ -45,8 +47,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-@Import(TestStorageConfig.class)
-class DocumentFileFlowIntegrationTest {
+@Import(FixedEmbeddingConfig.class)
+class DocumentFileFlowIntegrationTest extends IntegrationTestSupport {
 
     /** 一个结构上合法的极小 PDF：只要前 5 个字节是 %PDF- 就能过魔数校验。 */
     private static final byte[] MINIMAL_PDF =
@@ -60,7 +62,7 @@ class DocumentFileFlowIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
-    private InMemoryObjectStorage objectStorage;
+    private StorageTestSupport objectStorage;
 
     @BeforeEach
     void clearStorage() {
@@ -98,9 +100,9 @@ class DocumentFileFlowIntegrationTest {
         assertEquals("QUEUED", row.get("status"));
 
         // 对象存储里必须有完全一致的字节
-        assertEquals(1, objectStorage.size());
-        assertArrayEquals(MINIMAL_PDF, objectStorage.bytesOf(fileKey));
-        assertEquals("application/pdf", objectStorage.contentTypeOf(fileKey));
+        assertEquals(1, objectStorage.count());
+        assertArrayEquals(MINIMAL_PDF, objectStorage.bytes(fileKey));
+        assertEquals("application/pdf", objectStorage.contentType(fileKey));
     }
 
     @Test
@@ -118,11 +120,14 @@ class DocumentFileFlowIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
 
         String url = JsonPath.read(body, "$.data.url");
-        assertTrue(url.startsWith("memory://bucket/kb/" + kbId + "/"), url);
+        // 真实预签名 URL：指向 MinIO 容器，路径里带桶名与对象 key
+        assertTrue(url.startsWith("http"), url);
+        assertTrue(url.contains("/" + BUCKET + "/kb/" + kbId + "/"), url);
 
-        // 下载文件名必须是用户看到的名字，而不是随机 key
-        String key = url.substring("memory://bucket/".length(), url.indexOf('?'));
-        String disposition = objectStorage.dispositionOf(key);
+        // 下载文件名必须是用户看到的名字，而不是随机 key。
+        // 断言来源是"用户真正拿到的那个 URL 里的参数"，而不是某个内存字段——
+        // 后者在真实实现里根本不存在（签名时算完就丢了）。
+        String disposition = objectStorage.dispositionOf(url);
         assertTrue(disposition.startsWith("attachment;"),
                 "知识库文件一律下载而不是内联渲染: " + disposition);
         // 中文名按 RFC 5987 做 UTF-8 百分号编码：
@@ -146,7 +151,7 @@ class DocumentFileFlowIntegrationTest {
                 .andExpect(jsonPath("$.code").value("CONFLICT"));
 
         // 存储里只能有一份
-        assertEquals(1, objectStorage.size());
+        assertEquals(1, objectStorage.count());
     }
 
     @Test
@@ -159,7 +164,7 @@ class DocumentFileFlowIntegrationTest {
         // 同一份文件进两个知识库是正常业务：唯一索引带 kb_id，不是全局唯一
         uploadAndGetId(token, kbId2, "spec.pdf", "application/pdf", MINIMAL_PDF);
 
-        assertEquals(2, objectStorage.size());
+        assertEquals(2, objectStorage.count());
     }
 
     @Test
@@ -185,7 +190,7 @@ class DocumentFileFlowIntegrationTest {
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
 
-        assertEquals(0, objectStorage.size());
+        assertEquals(0, objectStorage.count());
     }
 
     @Test
@@ -213,7 +218,7 @@ class DocumentFileFlowIntegrationTest {
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.code").value("PAYLOAD_TOO_LARGE"));
 
-        assertEquals(0, objectStorage.size());
+        assertEquals(0, objectStorage.count());
     }
 
     @Test

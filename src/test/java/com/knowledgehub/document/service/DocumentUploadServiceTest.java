@@ -8,8 +8,8 @@ import com.knowledgehub.document.entity.Document;
 import com.knowledgehub.document.mapper.DocumentMapper;
 import com.knowledgehub.document.service.impl.DocumentServiceImpl;
 import com.knowledgehub.document.storage.ObjectKeyGenerator;
+import com.knowledgehub.document.storage.ObjectStorage;
 import com.knowledgehub.document.storage.StorageException;
-import com.knowledgehub.document.support.InMemoryObjectStorage;
 import com.knowledgehub.document.task.dto.TaskMessage;
 import com.knowledgehub.document.task.mq.TaskMessagePublisher;
 import com.knowledgehub.document.task.service.DocumentTaskService;
@@ -27,8 +27,17 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.util.unit.DataSize;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -36,6 +45,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -45,14 +58,20 @@ import static org.mockito.Mockito.when;
  *
  * 为什么这些用例不写成 @SpringBootTest：
  *   它们要验证的是"分支与补偿"，与数据库、Servlet 容器都无关。
- *   纯 Mockito 跑一次几十毫秒，而 @SpringBootTest 要启动整个上下文（含 Flyway）。
- *   更关键的是：**"存储写成功但入库失败要补偿删除"这条路径在真实环境里几乎造不出来**
- *   （需要精确控制两个外部系统同时失败），只有 mock 才能稳定覆盖。
+ *   更关键的是 **"存储写成功但入库失败要补偿删除"这条路径在真实环境里几乎造不出来**
+ *   （需要精确控制两个外部系统同时失败），只有替身才能稳定覆盖。
  *
- * 第 5 周变化：upload 不再直接 documentMapper.insert，而是把落库 + 入队交给
- *   DocumentTaskService.enqueueNewDocument（一个短事务），随后 TaskMessagePublisher 发布消息。
- *   所以本测试把 insert 的 mock 替换成 enqueueNewDocument 的 mock，
- *   "唯一索引冲突要补偿删除对象"这条核心断言仍然成立，只是触发点从 insert 变成了入队。
+ * 第 8 周的改动：原来的 InMemoryObjectStorage 已删除（它是一份与生产无关的存储实现，
+ * 放在测试源码里也一样是"第二套行为"——它的 delete 不支持幂等、
+ * presignedGetUrl 返回假 URL，与 MinioObjectStorage 的契约并不一致）。
+ * 现在直接 mock ObjectStorage 接口，用 doAnswer 在 put 的瞬间把字节读进内存：
+ *
+ *   为什么必须在 put 的调用栈里读文件：
+ *     DocumentService.upload 把文件落到临时文件后立刻 put，随后马上删临时文件。
+ *     如果在断言阶段再去读 path，文件已经不存在了。
+ *   为什么不把这段逻辑写成一个新的 Fake 类：
+ *     那又回到了"多一套实现要维护"。doAnswer 只在这个测试文件里有意义，
+ *     写在这它不会诱使任何人拿到别处复用。
  */
 @ExtendWith(MockitoExtension.class)
 class DocumentUploadServiceTest {
@@ -80,16 +99,46 @@ class DocumentUploadServiceTest {
     @Mock
     private TaskMessagePublisher taskMessagePublisher;
 
-    private InMemoryObjectStorage objectStorage;
+    @Mock
+    private ObjectStorage objectStorage;
+
+    /** put 写入的对象内容（key → bytes）。用 doAnswer 在调用的那一瞬间抓取。 */
+    private final Map<String, byte[]> storedObjects = new HashMap<>();
+
+    private final List<String> deletedKeys = new ArrayList<>();
 
     private DocumentServiceImpl documentService;
 
     @BeforeEach
-    void setUp() {
-        objectStorage = new InMemoryObjectStorage();
+    void setUp() throws Exception {
         UploadProperties properties = new UploadProperties();
         properties.setMaxFileSize(DataSize.ofKilobytes(4));
         properties.setMaxDocumentsPerKb(2);
+
+        // lenient：不是每个用例都会走到这些方法（比如"空文件被拒"根本不会 put），
+        // Mockito 的严格模式会把未使用的桩当成错误。这里显式声明"允许不使用"。
+        lenient().doAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            Path staged = invocation.getArgument(1);
+            try {
+                storedObjects.put(key, Files.readAllBytes(staged));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return null;
+        }).when(objectStorage).put(anyString(), any(Path.class), anyLong(), anyString());
+
+        lenient().doAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            deletedKeys.add(key);
+            storedObjects.remove(key);
+            return null;
+        }).when(objectStorage).delete(anyString());
+
+        lenient().when(objectStorage.presignedGetUrl(anyString(), any(Duration.class), anyString()))
+                .thenAnswer(invocation -> "https://minio.test/bucket/" + invocation.getArgument(0)
+                        + "?signature=stub");
+        lenient().when(objectStorage.defaultPresignTtl()).thenReturn(Duration.ofMinutes(5));
 
         documentService = new DocumentServiceImpl(
                 documentMapper,
@@ -143,8 +192,8 @@ class DocumentUploadServiceTest {
         // 发布器收到一条与入队结果一致的消息
         verify(taskMessagePublisher).publish(any(TaskMessage.class));
 
-        assertTrue(objectStorage.contains(passed.getFileKey()));
-        assertEquals(3, objectStorage.bytesOf(passed.getFileKey()).length);
+        assertTrue(storedObjects.containsKey(passed.getFileKey()), "对象必须已写入存储");
+        assertEquals(3, storedObjects.get(passed.getFileKey()).length);
     }
 
     @Test
@@ -163,7 +212,7 @@ class DocumentUploadServiceTest {
 
         assertEquals(ErrorCode.CONFLICT, e.getErrorCode());
         // 关键断言：查重在写对象存储之前，所以存储里一个字节都不该有
-        assertEquals(0, objectStorage.size(), "重复内容不应写入对象存储");
+        assertEquals(0, storedObjects.size(), "重复内容不应写入对象存储");
         verify(documentTaskService, never()).enqueueNewDocument(any(Document.class));
     }
 
@@ -180,7 +229,7 @@ class DocumentUploadServiceTest {
         assertEquals(ErrorCode.CONFLICT,
                 assertThrows(BusinessException.class,
                         () -> documentService.upload(USER_ID, KB_ID, file)).getErrorCode());
-        assertEquals(0, objectStorage.size());
+        assertEquals(0, storedObjects.size());
         verify(documentTaskService, never()).enqueueNewDocument(any(Document.class));
     }
 
@@ -216,8 +265,8 @@ class DocumentUploadServiceTest {
                         () -> documentService.upload(USER_ID, KB_ID, file)).getErrorCode());
 
         // 这条是本测试的核心：入库失败必须把已经写进去的对象删掉，否则就是永久孤儿
-        assertEquals(0, objectStorage.size(), "入库失败必须补偿删除对象");
-        assertEquals(1, objectStorage.deletedKeys().size());
+        assertEquals(0, storedObjects.size(), "入库失败必须补偿删除对象");
+        assertEquals(1, deletedKeys.size());
     }
 
     @Test
@@ -225,7 +274,8 @@ class DocumentUploadServiceTest {
         when(kbAccessGuard.requireRole(KB_ID, USER_ID, KbRole.EDITOR)).thenReturn(KbRole.OWNER);
         when(documentMapper.selectCount(any())).thenReturn(0L);
         when(documentMapper.selectOne(any())).thenReturn(null);
-        objectStorage.failPutWith(new StorageException("minio down"));
+        doThrow(new StorageException("minio down"))
+                .when(objectStorage).put(anyString(), any(Path.class), anyLong(), anyString());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file", "a.txt", "text/plain", "abc".getBytes(StandardCharsets.UTF_8));
@@ -249,7 +299,7 @@ class DocumentUploadServiceTest {
             return new TaskMessage(1L, 99L, "key-1");
         });
         // 发布失败：任务已落库，扫描器会兜底，这里绝不能触发对象补偿删除
-        org.mockito.Mockito.doThrow(new RuntimeException("broker down"))
+        doThrow(new RuntimeException("broker down"))
                 .when(taskMessagePublisher).publish(any(TaskMessage.class));
 
         MockMultipartFile file = new MockMultipartFile(
@@ -258,7 +308,8 @@ class DocumentUploadServiceTest {
         // 发布失败被 publishSafely 吞掉，上传仍应成功返回，且对象不被误删
         DocumentView view = documentService.upload(USER_ID, KB_ID, file);
         assertEquals(99L, view.id().longValue());
-        assertEquals(1, objectStorage.size(), "发布失败不应删除对象");
+        assertEquals(1, storedObjects.size(), "发布失败不应删除对象");
+        assertTrue(deletedKeys.isEmpty(), "发布失败不应触发补偿删除");
     }
 
     @Test
@@ -286,16 +337,22 @@ class DocumentUploadServiceTest {
 
         DownloadUrlView view = documentService.createDownloadUrl(USER_ID, 5L);
 
-        assertTrue(view.url().startsWith("memory://bucket/kb/42/abc.pdf"), view.url());
+        assertTrue(view.url().contains("kb/42/abc.pdf"), view.url());
         assertNotNull(view.expiresAt());
         // 链接必须 5 分钟后过期：预签名 URL 是"拿到即可下载"的能力凭证
         assertTrue(view.expiresAt().isAfter(Instant.now().plusSeconds(200)));
         assertTrue(view.expiresAt().isBefore(Instant.now().plusSeconds(400)));
 
-        String disposition = objectStorage.dispositionOf("kb/42/abc.pdf");
+        // 用 ArgumentCaptor 取到真正传给存储层的 contentDisposition，
+        // 断言 RFC 5987 的双写（filename + filename*）
+        ArgumentCaptor<String> disposition = ArgumentCaptor.forClass(String.class);
+        verify(objectStorage).presignedGetUrl(
+                org.mockito.ArgumentMatchers.eq("kb/42/abc.pdf"),
+                any(Duration.class),
+                disposition.capture());
         // 名字里没有扩展名时要用 docType 补齐，否则浏览器不知道该用什么打开
-        assertTrue(disposition.contains("filename=\"____.pdf\""), disposition);
-        assertTrue(disposition.contains("filename*=UTF-8''"), disposition);
+        assertTrue(disposition.getValue().contains("filename=\"____.pdf\""), disposition.getValue());
+        assertTrue(disposition.getValue().contains("filename*=UTF-8''"), disposition.getValue());
     }
 
     @Test

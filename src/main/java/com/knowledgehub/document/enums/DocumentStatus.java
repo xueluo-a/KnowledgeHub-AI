@@ -23,7 +23,7 @@ import java.util.Set;
  *   QUEUED     → PROCESSING, FAILED, DELETING
  *   PROCESSING → INDEXING, FAILED, DELETING
  *   INDEXING   → READY, FAILED, DELETING
- *   READY      → INDEXING, DELETING      （INDEXING 是"重新索引"，第 8 周 reindex 用）
+ *   READY      → QUEUED, INDEXING, DELETING  （QUEUED 是第 8 周的"重建索引"入口）
  *   FAILED     → QUEUED, DELETING        （重试）
  *   DELETING   → DELETED
  *   DELETED    → （终态，不可再变）
@@ -34,9 +34,21 @@ import java.util.Set;
  *   代价是删除与处理任务会竞争，第 5 周靠"任务执行前检查文档状态"来处理
  *   （worker 拿到任务先看文档是否已是 DELETING，是则直接放弃）。
  *
- * 为什么 READY 不能回到 QUEUED：
- *   回到 QUEUED 意味着"重新尝试"，而 READY 的文档并没有失败。
- *   重新索引走 READY → INDEXING，语义是"内容不变、重建索引"，与重试区分开。
+ * 第 8 周为什么给 READY 加了 → QUEUED：
+ *   第 3 周这里只有 READY → INDEXING，语义是"内容不变，只重建索引"。
+ *   但真正可用的重建必须重新走一遍"读原件 → 解析 → 切分 → 索引"——
+ *   切分策略变了、Embedding 模型换了，光重写索引是重建不出新结果的。
+ *   而重新处理只能从 QUEUED 进入，所以必须补这条边。
+ *   READY → INDEXING 保留给"仅重写索引、不重新解析"的轻量路径（本周未实现）。
+ *
+ *   补这条边的代价要明确：状态机多一条边 = 多一种"READY 会变回 QUEUED"的可能，
+ *   前端看到已就绪的文档回到处理中不再是异常，而是用户自己点了重建。
+ *   因此重建接口必须是显式的、有权限校验的、并且返回"已受理多少篇"，
+ *   而不是某个后台定时行为——否则用户会以为系统在乱改状态。
+ *
+ * 为什么 READY 不能回到 QUEUED 这条限制在第 5、6、7 周成立、第 8 周要放宽：
+ *   前三周没有"用户主动重建"这个动作，QUEUED 只可能来自上传或重试；
+ *   第 8 周把它变成用户可主动触发的动作后，原有限制反而成了功能缺陷。
  */
 public enum DocumentStatus {
 
@@ -72,7 +84,7 @@ public enum DocumentStatus {
         transitions.put(QUEUED, EnumSet.of(PROCESSING, FAILED, DELETING));
         transitions.put(PROCESSING, EnumSet.of(INDEXING, FAILED, DELETING));
         transitions.put(INDEXING, EnumSet.of(READY, FAILED, DELETING));
-        transitions.put(READY, EnumSet.of(INDEXING, DELETING));
+        transitions.put(READY, EnumSet.of(QUEUED, INDEXING, DELETING));
         transitions.put(FAILED, EnumSet.of(QUEUED, DELETING));
         transitions.put(DELETING, EnumSet.of(DELETED));
         transitions.put(DELETED, EnumSet.noneOf(DocumentStatus.class));

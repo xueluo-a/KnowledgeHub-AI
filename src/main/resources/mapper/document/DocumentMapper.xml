@@ -65,13 +65,26 @@
           AND deleted = 0
     </update>
 
-    <!-- 级联软删除：deleted = id 引用的是本行自己的 id，MySQL 与 H2 都支持在 SET 里引用列 -->
+    <!-- 级联软删除：deleted = id 引用的是本行自己的 id（MySQL 允许在 SET 里引用列） -->
     <update id="softDeleteByKbId">
         UPDATE documents
         SET status     = #{deletedStatus},
             deleted    = id,
             updated_at = #{updatedAt}
         WHERE kb_id = #{kbId}
+          AND deleted = 0
+    </update>
+
+    <!--
+      索引版本号自增（第 8 周）。
+      自增写在 SQL 里而不是"读到内存 +1 再写回"：后者在并发重建时会算出相同的版本号，
+      而版本号的全部价值就是"严格区分先后"。行锁让两次 +1 串行，结果必然不同。
+    -->
+    <update id="bumpDocVersion">
+        UPDATE documents
+        SET doc_version = doc_version + 1,
+            updated_at  = #{updatedAt}
+        WHERE id = #{id}
           AND deleted = 0
     </update>
 

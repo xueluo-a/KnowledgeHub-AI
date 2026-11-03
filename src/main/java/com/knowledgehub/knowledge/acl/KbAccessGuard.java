@@ -5,6 +5,8 @@ import com.knowledgehub.common.exception.ErrorCode;
 import com.knowledgehub.knowledge.mapper.KbMemberMapper;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
  * 第二层 ACL 的唯一判定入口。
  *
@@ -67,5 +69,31 @@ public class KbAccessGuard {
                             + ", actual=" + actual + ", required=" + required);
         }
         return actual;
+    }
+
+    /**
+     * 列出用户有权访问的全部知识库 id（第 7 周检索用）。
+     *
+     * 为什么它也在本类里，而不是放到 RetrievalService：
+     *   "谁有权访问哪些库"这个问题的答案必须只有一个来源。如果检索模块自己
+     *   写一条 SQL 查 kb_members，那么以后权限模型一变（比如加"公开知识库"），
+     *   就要改两处，漏一处就是越权。放在 Guard 里，所有模块都问同一个问题。
+     *
+     * 为什么返回空列表而不是抛异常：
+     *   用户一个库都没有是合法状态（新注册用户），不是错误。调用方（检索）
+     *   拿到空列表应当直接返回空结果、不发出查询——这条路径必须畅通，
+     *   否则新用户第一次提问会收到 404/403，体验上像"系统坏了"。
+     *
+     * @return 可访问的知识库 id 列表，可能为空，不会为 null
+     */
+    public List<Long> listAccessibleKbIds(Long userId) {
+        if (userId == null) {
+            throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR, "userId must not be null");
+        }
+        List<Long> kbIds = kbMemberMapper.selectAccessibleKbIds(userId);
+        // MyBatis 对无结果的多行查询返回空列表而非 null，但把"可能为 null"的假设
+        // 挡在这里，比在下游每个调用点写空判断更省。
+        return kbIds == null ? List.of() : kbIds;
     }
 }

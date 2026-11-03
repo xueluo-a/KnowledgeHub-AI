@@ -1,7 +1,8 @@
 package com.knowledgehub.document.task;
 
 import com.jayway.jsonpath.JsonPath;
-import com.knowledgehub.document.support.TestStorageConfig;
+import com.knowledgehub.support.FixedEmbeddingConfig;
+import com.knowledgehub.support.IntegrationTestSupport;
 import com.knowledgehub.document.task.dto.TaskMessage;
 import com.knowledgehub.document.task.processor.DocumentTaskProcessor;
 import com.knowledgehub.document.task.processor.MessageDisposition;
@@ -32,14 +33,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 第 5 周端到端：上传 → 入队（document + task 同事务、状态推进 QUEUED、发布消息）
  * → 消费（processor 领取 → 推进 PROCESSING → 任务 SUCCEEDED）。
  *
- * RabbitMQ 被内存发布器替换，消费这步由测试直接调 DocumentTaskProcessor 模拟，
- * 因此整个链路在无 broker 环境下也能验证。
+ * RabbitMQ 被内存发布器替换（"发布失败"这类分支只有可控替身能稳定制造），
+ * 消费这步由测试直接调 DocumentTaskProcessor 模拟；数据库与 MinIO 都是真实容器。
  */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-@Import({TestStorageConfig.class, TestTaskConfig.class})
-class DocumentTaskFlowIntegrationTest {
+@Import({TestTaskConfig.class, FixedEmbeddingConfig.class})
+class DocumentTaskFlowIntegrationTest extends IntegrationTestSupport {
 
     private static final byte[] MINIMAL_PDF =
             "%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
