@@ -1,12 +1,33 @@
+# 所有环境相关的值（地址、账号、密码、密钥、模型名）只存在于根目录 .env，本文件只留
+# ${VAR} 占位符，不留任何默认值。理由：默认值会让「忘了配」表现为「悄悄用了本地值」——
+# 典型后果是生产环境连到了开发机的数据库，或者用 dev 的 JWT 密钥签发线上 token。
+# 去掉默认值后，缺配置一律在启动时抛 Could not resolve placeholder，指向明确的键名。
+#
+# 为什么用 spring.config.import 读 .env 而不是走原生环境变量：
+#   原生环境变量要靠 IDE 启动配置 / 容器 env 逐个注入，换台机器就说不清该配哪几个；
+#   .env 是一份可 diff、可整份复制的清单，也和 docker-compose 的习惯一致。
+# 代价有三个，都写进了 .env 文件头：file:.env 相对「进程工作目录」解析（必须在项目根
+#   启动）、properties 格式不认 export 前缀、值不加引号。optional: 让 .env 缺失时不报
+#   「文件找不到」，而是让具体的占位符去报缺哪个键——后者信息量更大。
+#
+# 本文件里仍带默认值的只有 ${knowledgehub.upload.*} 两处：那是引用本文件内的另一个键，
+# 不是环境变量。它们的默认值必须保留，否则键名写错时会得到一个空值而不是原值，
+# multipart 上限会静默变成不限制。
 spring:
+  # 必须是 spring.config.import，不是 spring.import。
+  # 写成 spring.import 不会报错，Spring 只是把它当成一条普通配置项存起来，
+  # 完全不触发文件导入——然后所有 ${...} 一起解析失败。这个错只有在
+  # 占位符不带默认值时才暴露，带默认值时它一直是"看起来在工作"的。
+  config:
+    import: optional:file:.env[.properties]
   application:
     name: knowledgehub-ai
 
   datasource:
-    url: jdbc:mysql://${DB_HOST:192.168.60.130}:${DB_PORT:3307}/${DB_NAME:knowledgehub}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
-    username: ${DB_USER:knowledgehub}
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT}/${DB_NAME}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USER}
 
-    password: ${DB_PASSWORD:knowledgehub}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
       pool-name: KnowledgeHubHikariPool
@@ -23,10 +44,10 @@ spring:
     validate-on-migrate: true
 
   rabbitmq:
-    host: ${RABBITMQ_HOST:192.168.60.130}
-    port: ${RABBITMQ_PORT:5672}
-    username: ${RABBITMQ_USER:knowledgehub}
-    password: ${RABBITMQ_PASSWORD:knowledgehub}
+    host: ${RABBITMQ_HOST}
+    port: ${RABBITMQ_PORT}
+    username: ${RABBITMQ_USER}
+    password: ${RABBITMQ_PASSWORD}
     # 消息是文档处理的触发信号，投递可靠性优先：生产者确认 + 消费者手动 ack。
     # publisher-confirm-type=correlated：每发一条消息拿到一个确认回执，
     #   发布失败（broker 拒绝、路由不到队列）能被业务代码感知并处理，
@@ -54,14 +75,16 @@ spring:
       file-size-threshold: 0
 
   # Redis（第 11 周）：缓存 / 幂等 / 限流。
-  # 为什么密码也给默认值：与 MySQL 的处理一致——本地零配置能跑起来，
-  # 生产靠环境变量覆盖。真正的安全边界不是"仓库里没有默认密码"，
-  # 而是"部署时 compose 里的 requirepass 与这里的 REDIS_PASSWORD 是同一个值"。
+  # 密码只在 .env 里。真正的安全边界不是"仓库里有没有默认密码"，而是
+  #   "compose 里 redis 的 requirepass 与 .env 里的 REDIS_PASSWORD 是同一个值"。
+  #   注意 compose 的变量替换读的是它自己目录下的 .env（src/main/resources/.env），
+  #   读不到根目录这份；两边不一致的表现不是连接失败，而是所有命令 NOAUTH，
+  #   很容易被误判成"Redis 没起来"而白查半小时。
   data:
     redis:
-      host: ${REDIS_HOST:192.168.60.130}
-      port: ${REDIS_PORT:6380}
-      password: ${REDIS_PASSWORD:knowledgehub}
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT}
+      password: ${REDIS_PASSWORD}
       database: 0
       # 连接超时 2s：Redis 与 MySQL/ES 不同，它是"每个请求都可能碰一次"的组件。
       # 默认 60s 会让 Redis 一卡就拖住整个 Tomcat 线程池，故障瞬间放大成全站超时。
@@ -97,11 +120,12 @@ mybatis-plus:
       logic-delete-value: 1
       logic-not-delete-value: 0
 
-# JWT 参数：secret 生产环境必须用环境变量覆盖，仓库里的默认值只给本地开发用
+# JWT 参数。secret 只在 .env 里，仓库里不留任何"仅供本地"的假值——
+# 那种值最容易被整段复制到生产配置里，而且事后没人会注意到它还在用。
 knowledgehub:
   jwt:
     issuer: knowledgehub-ai
-    secret: ${JWT_SECRET:dev-only-secret-please-override-in-production-32bytes}
+    secret: ${JWT_SECRET}
     access-token-ttl: PT15M
     refresh-token-ttl: P7D
 
@@ -117,10 +141,10 @@ knowledgehub:
 
   storage:
     # MinIO 的 S3 API 端口是 9000，9001 是控制台，两者不能混用
-    endpoint: ${MINIO_ENDPOINT:http://192.168.60.130:9000}
-    access-key: ${MINIO_ACCESS_KEY:knowledgehub}
-    secret-key: ${MINIO_SECRET_KEY:knowledgehub-minio-secret}
-    bucket: ${MINIO_BUCKET:knowledgehub-docs}
+    endpoint: ${MINIO_ENDPOINT}
+    access-key: ${MINIO_ACCESS_KEY}
+    secret-key: ${MINIO_SECRET_KEY}
+    bucket: ${MINIO_BUCKET}
     # 预签名 URL 有效期 5 分钟：它一旦泄露，任何人在有效期内都能直接下载，
     # 所以宁短勿长——前端拿到就立刻跳转，5 分钟足够，失效后重新请求即可。
     presign-ttl: PT5M
@@ -169,17 +193,18 @@ knowledgehub:
     # 之所以做成可配置：官方 ES 镜像不带 IK 插件，用它跑集成测试时填 standard 才能建索引。
     # 这不是放松要求——测试本来不验证分词质量（那是第 10 周评测在真实环境做的事）。
     index:
-      content-analyzer: ${ES_CONTENT_ANALYZER:ik_max_word}
-      search-analyzer: ${ES_SEARCH_ANALYZER:ik_smart}
+      content-analyzer: ${ES_CONTENT_ANALYZER}
+      search-analyzer: ${ES_SEARCH_ANALYZER}
 
     elasticsearch:
       # 与 docker-compose 里的 elasticsearch 服务对应（宿主经 NAT 访问 VM 的 9200）
       uris:
-        - ${ES_URI:http://192.168.60.130:9200}
-      # docker-compose 关了 xpack.security，所以默认不填用户名；
-      # 一旦开了安全认证，这里必须配，否则请求会被 401。
-      username: ${ES_USERNAME:}
-      password: ${ES_PASSWORD:}
+        - ${ES_URI}
+      # docker-compose 关了 xpack.security，所以 .env 里这两个键留空（写成 "KEY="），
+      # 而不是删掉整行——删掉整行会让占位符解析不到键，启动直接失败。
+      # 一旦开了安全认证，这里必须填，否则请求会被 401。
+      username: ${ES_USERNAME}
+      password: ${ES_PASSWORD}
       # 连接超时 3s：ES 宕机时要快速失败，不能把用户请求挂住。
       # 默认的 30s 会让一次故障表现为"接口全部超时"，错误率与延迟两个指标一起崩。
       connect-timeout: PT3S
@@ -190,12 +215,15 @@ knowledgehub:
     embedding:
       # 第 8 周起没有"本地哈希向量"这个选项了：那种向量没有语义，
       # 会让 RAG 看起来跑通、实际答非所问。没有 key 就启动失败，这是刻意的。
-      base-url: ${EMBEDDING_BASE_URL:https://api.openai.com}
-      api-key: ${OPENAI_API_KEY:}
-      model: text-embedding-3-small
-      # 必须与模型实际输出一致：text-embedding-3-small=1536 / -3-large=3072 / bge-m3=1024
-      # 写错不会在配置层报错，而是在 ES 写入时抛 dimension mismatch。
-      dimension: 1536
+      base-url: ${EMBEDDING_BASE_URL}
+      api-key: ${OPENAI_API_KEY}
+      # 模型名与维度都从 .env 来：它们在 yml 里硬编码过一次，换端点时被漏掉，
+      # 导致文档全部 FAILED 而错误信息看不出原因（详见 .env 里 embedding 段的注释）。
+      # 换成其他端点时只需改 .env 一处；本端点可用模型见 $CHAT_BASE_URL/v1/models。
+      model: ${EMBEDDING_MODEL}
+      # 必须与模型实际输出一致。写错不会在配置层报错，而是在 ES 写入时抛
+      # dimension mismatch；且 ES 的 dense_vector.dims 建成后不可改，改维度必须重建索引。
+      dimension: ${EMBEDDING_DIMENSION}
       # 批量向量化的每批条数：32 条一次能把 300 个 chunk 的往返次数从 300 降到 10。
       # 再大就可能撞单请求 token 上限（模型按总 token 计费与限流）。
       batch-size: 32
@@ -222,13 +250,13 @@ knowledgehub:
     llm:
       # OpenAI 兼容端点。**不要带 /v1**：Spring AI 自己会拼 /v1/chat/completions，
       # 填成 https://xxx/v1 会得到 /v1/v1/chat/completions，报 404 且错误信息不指向配置。
-      base-url: ${CHAT_BASE_URL:https://api.openai.com}
+      base-url: ${CHAT_BASE_URL}
       # 与 embedding 各自独立配：两者用不同厂商是常见组合
       # （embedding 用便宜的自建服务、chat 用更强的商业模型），只是恰好都遵循 OpenAI 协议。
       # 未配置时启动即失败——问答是核心能力，"能启动但一问就 503" 比启动失败更难排查。
-      api-key: ${OPENAI_API_KEY:}
+      api-key: ${OPENAI_API_KEY}
       # 换模型不需要重建索引：索引里存的是 embedding 向量，与 chat 模型无关。
-      model: ${CHAT_MODEL:gpt-4o-mini}
+      model: ${CHAT_MODEL}
       # 低温度是 RAG 的硬要求：要的是"忠实于给定材料"，温度越高越容易自由发挥。
       # 不用 0 是因为部分兼容网关对 temperature=0 有特殊处理，且 0 会让两次调用逐字相同，
       # 排查"是不是命中缓存"时反而困难。
@@ -278,8 +306,8 @@ knowledgehub:
     # 题集位置，支持 Spring Resource 前缀。
     # 日常走 classpath（打进包里，随版本走）；调题集时改成本地文件路径
     # （file:D:/eval/cases.yaml）就能"改一句、重跑、看指标"，不必重新打包。
-    dataset-location: ${EVAL_DATASET:classpath:evaluation/cases.yaml}
-    corpus-location: ${EVAL_CORPUS:classpath:evaluation/corpus}
+    dataset-location: ${EVAL_DATASET}
+    corpus-location: ${EVAL_CORPUS}
     # 要输出指标的 K 列表。放多个 K 是为了看边际收益：
     # Recall@1→@5 涨得多说明前几名不够准，@5→@10 几乎不涨说明 topK 再大也没用。
     # 一次检索取 max(K) 条、内存里按不同 K 截断，所以多配几个 K 不增加查询次数。

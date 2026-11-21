@@ -115,6 +115,13 @@ services:
       # 插件目录用独立 volume 共享给下面的 init 容器：ES 镜像里没有 curl/wget 之外的工具，
       # 也没有"启动前先装插件"的钩子，所以只能先由另一个容器把插件装进同一个卷。
       - es-plugins:/usr/share/elasticsearch/plugins
+      # IK 的词典（main.dic / stopword.dic / quantifier.dic ...）必须落在
+      # $ES_HOME/config/analysis-ik/ 下，而 `elasticsearch-plugin install` 只解压到
+      # plugins/analysis-ik/，**不会**往 config/ 拷。缺了词典，analyzer 名能解析、
+      # 插件也显示已加载，但一调用就报 `Dictionary.singleton._StopWords is null`。
+      # 这里只挂 config 的子目录而不是整个 config：整挂会把镜像自带的
+      # elasticsearch.yml、jvm.options、log4j2.properties 全遮成空目录，ES 直接起不来。
+      - es-ik-config:/usr/share/elasticsearch/config/analysis-ik
     healthcheck:
       # _cluster/health 返回 200 只代表节点起来了；
       # 真正"能接受索引写入"要求 status 不是 red，所以这里还查了 status。
@@ -152,11 +159,48 @@ services:
     user: root
     volumes:
       - es-plugins:/usr/share/elasticsearch/plugins
+      # 与 ES 主容器共用同一个词典卷：本容器负责"填"，ES 只负责"读"。
+      - es-ik-config:/usr/share/elasticsearch/config/analysis-ik
+    # 为什么要自己下载 zip：`elasticsearch-plugin install` **只解压 jar，从不解压 zip 里的
+    # config/ 目录**。装完 plugins/analysis-ik/ 下只有 5 个 jar + descriptor，13 个词典文件
+    # 一个都没有（main.dic / stopword.dic / quantifier.dic / surname.dic / suffix.dic /
+    # preposition.dic / IKAnalyzer.cfg.xml ...），插件却仍能"加载成功"、ik_max_word 这个名字
+    # 也能解析。一旦真正分词就 NPE：
+    #   Cannot invoke "...Dictionary.singleton._StopWords" because it is null
+    # 所以这里先把 zip 落到本地，既给 install 用（file:// 避免下载两次），也留着自己解 config。
+    #
+    # 为什么两个位置都放：
+    #   README 说配置可位于 {conf}/analysis-ik/ 或 {plugins}/analysis-ik/config/，
+    #   但没写清主线词典走哪条；不同 8.x 小版本的查找顺序不一致。两处各放一份，
+    #   代价是几 MB 冗余，换掉一整类"装了但 NPE"的排查时间。
+    #
+    # 不写 `|| true`、用 `set -e`：下载失败、插件版本与服务端不匹配、jar 命令缺失
+    # 都必须让本容器非 0 退出，好让 depends_on 的 service_completed_successfully 拦住 ES。
+    # 否则又会退化成"ES 起来了、analyzer 也在、但每次写入都 500"的隐蔽故障。
+    #
+    # install 不幂等：目录已存在时 elasticsearch-plugin 会以非 0 退出
+    # （"plugin directory ... already exists; uninstall it first"）。直接 `set -e` 会让
+    # 第二次 compose up 把 ik-init 判成失败 → ES 永远等不到依赖。所以显式判目录：
+    # 已装就只补词典，不重复 install。
+    entrypoint: ["/bin/bash", "-c"]
     command:
-      - bin/elasticsearch-plugin
-      - install
-      - --batch
-      - https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-8.17.8.zip
+      - |
+        set -e
+        URL=https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-8.17.8.zip
+        curl -sSL -o /tmp/ik.zip "$URL"
+        if [ ! -d /usr/share/elasticsearch/plugins/analysis-ik ]; then
+          bin/elasticsearch-plugin install --batch file:///tmp/ik.zip
+        else
+          echo "analysis-ik already installed, skip install"
+        fi
+        rm -rf /tmp/ikcfg && mkdir -p /tmp/ikcfg
+        cd /tmp/ikcfg && "${JAVA_HOME:-/usr/share/elasticsearch/jdk}/bin/jar" xf /tmp/ik.zip config
+        mkdir -p /usr/share/elasticsearch/plugins/analysis-ik/config
+        cp -a /tmp/ikcfg/config/. /usr/share/elasticsearch/plugins/analysis-ik/config/
+        mkdir -p /usr/share/elasticsearch/config/analysis-ik
+        cp -a /tmp/ikcfg/config/. /usr/share/elasticsearch/config/analysis-ik/
+        echo "=== analysis-ik dictionaries now in config/analysis-ik ==="
+        ls -1 /usr/share/elasticsearch/config/analysis-ik/
     restart: "no"
 
   # ---------------------------------------------------------------------------
@@ -212,4 +256,8 @@ volumes:
   rabbitmq-data:
   es-data:
   es-plugins:
+  # IK 词典（main.dic / stopword.dic 等 7 个文件 + IKAnalyzer.cfg.xml）。
+  # 单独成卷而不并进 es-plugins：插件升级时通常要清空 plugins 卷重装，
+  # 词典若同卷会被一起删掉，下次启动又是 _StopWords is null。
+  es-ik-config:
   redis-data:
