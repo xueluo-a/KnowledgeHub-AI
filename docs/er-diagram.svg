@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 760" font-family="Microsoft YaHei, PingFang SC, sans-serif">
+  <defs>
+    <marker id="fk" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0,0 L9,4.5 L0,9 Z" fill="#33628f"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1040" height="760" fill="#ffffff"/>
+  <text x="520" y="30" text-anchor="middle" font-size="18" font-weight="bold" fill="#222">ER 图（Flyway V1–V9 共 12 张表，软删除 deleted 列省略未画）</text>
+
+  <!-- users -->
+  <g>
+    <rect x="60" y="60" width="200" height="120" rx="4" fill="#eaf2fb" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="60" y="60" width="200" height="26" rx="4" fill="#33628f"/>
+    <text x="160" y="78" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">users（V1/V2）</text>
+    <text x="72" y="102" font-size="11" fill="#222">id PK · username UK</text>
+    <text x="72" y="120" font-size="11" fill="#222">password_hash · role</text>
+    <text x="72" y="138" font-size="11" fill="#222">created_at · updated_at</text>
+    <text x="72" y="156" font-size="10" fill="#888">审计流水，不加软删</text>
+  </g>
+
+  <!-- user_refresh_tokens -->
+  <g>
+    <rect x="60" y="250" width="200" height="100" rx="4" fill="#f7f7f7" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="60" y="250" width="200" height="26" rx="4" fill="#7a99b8"/>
+    <text x="160" y="268" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">user_refresh_tokens（V2）</text>
+    <text x="72" y="292" font-size="11" fill="#222">id PK · user_id FK</text>
+    <text x="72" y="310" font-size="11" fill="#222">token_hash UK · expires_at</text>
+    <text x="72" y="328" font-size="10" fill="#888">审计流水，不加软删</text>
+  </g>
+
+  <!-- knowledge_bases -->
+  <g>
+    <rect x="340" y="60" width="210" height="120" rx="4" fill="#eaf2fb" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="340" y="60" width="210" height="26" rx="4" fill="#33628f"/>
+    <text x="445" y="78" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">knowledge_bases（V1/V3）</text>
+    <text x="352" y="102" font-size="11" fill="#222">id PK · name · description</text>
+    <text x="352" y="120" font-size="11" fill="#222">owner_id FK → users</text>
+    <text x="352" y="138" font-size="11" fill="#222">deleted（软删 = 行 id）</text>
+    <text x="352" y="156" font-size="10" fill="#888">唯一索引带 deleted</text>
+  </g>
+
+  <!-- kb_members -->
+  <g>
+    <rect x="620" y="60" width="180" height="100" rx="4" fill="#f7f7f7" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="620" y="60" width="180" height="26" rx="4" fill="#7a99b8"/>
+    <text x="710" y="78" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">kb_members（V2）</text>
+    <text x="632" y="102" font-size="11" fill="#222">id PK</text>
+    <text x="632" y="120" font-size="11" fill="#222">kb_id FK · user_id FK</text>
+    <text x="632" y="138" font-size="10" fill="#888">role: OWNER/EDITOR/VIEWER</text>
+  </g>
+
+  <!-- documents -->
+  <g>
+    <rect x="340" y="250" width="210" height="150" rx="4" fill="#eaf2fb" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="340" y="250" width="210" height="26" rx="4" fill="#33628f"/>
+    <text x="445" y="268" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">documents（V3/V4/V7）</text>
+    <text x="352" y="292" font-size="11" fill="#222">id PK · kb_id FK</text>
+    <text x="352" y="310" font-size="11" fill="#222">name · doc_type · status（状态机）</text>
+    <text x="352" y="328" font-size="11" fill="#222">file_key · sha256 · file_size</text>
+    <text x="352" y="346" font-size="11" fill="#222">doc_version（第 8 周一致性）</text>
+    <text x="352" y="364" font-size="11" fill="#222">content_type · deleted</text>
+  </g>
+
+  <!-- document_tasks -->
+  <g>
+    <rect x="620" y="250" width="200" height="120" rx="4" fill="#f7f7f7" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="620" y="250" width="200" height="26" rx="4" fill="#7a99b8"/>
+    <text x="720" y="268" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">document_tasks（V5/V7）</text>
+    <text x="632" y="292" font-size="11" fill="#222">id PK · document_id FK</text>
+    <text x="632" y="310" font-size="11" fill="#222">type · status · attempts</text>
+    <text x="632" y="328" font-size="11" fill="#222">next_retry_at · last_error</text>
+    <text x="632" y="346" font-size="10" fill="#888">审计流水，不加软删</text>
+  </g>
+
+  <!-- document_chunks -->
+  <g>
+    <rect x="860" y="250" width="150" height="150" rx="4" fill="#f7f7f7" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="860" y="250" width="150" height="26" rx="4" fill="#7a99b8"/>
+    <text x="935" y="268" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">document_chunks（V6）</text>
+    <text x="870" y="292" font-size="11" fill="#222">id PK · document_id FK</text>
+    <text x="870" y="310" font-size="11" fill="#222">chunk_index · content</text>
+    <text x="870" y="328" font-size="11" fill="#222">content_hash · chunking_version</text>
+    <text x="870" y="346" font-size="11" fill="#222">page_start/end · deleted</text>
+    <text x="870" y="364" font-size="10" fill="#888">向量在 ES，不入库</text>
+  </g>
+
+  <!-- conversations -->
+  <g>
+    <rect x="60" y="470" width="200" height="100" rx="4" fill="#eaf2fb" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="60" y="470" width="200" height="26" rx="4" fill="#33628f"/>
+    <text x="160" y="488" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">conversations（V8）</text>
+    <text x="72" y="512" font-size="11" fill="#222">id PK · user_id FK</text>
+    <text x="72" y="530" font-size="11" fill="#222">title · last_message_at</text>
+    <text x="72" y="548" font-size="10" fill="#888">不挂 kb_id（多库问答）</text>
+  </g>
+
+  <!-- messages -->
+  <g>
+    <rect x="340" y="470" width="210" height="120" rx="4" fill="#eaf2fb" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="340" y="470" width="210" height="26" rx="4" fill="#33628f"/>
+    <text x="445" y="488" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">messages（V8）</text>
+    <text x="352" y="512" font-size="11" fill="#222">id PK · conversation_id FK</text>
+    <text x="352" y="530" font-size="11" fill="#222">role · content · refused</text>
+    <text x="352" y="548" font-size="11" fill="#222">prompt/completion_tokens · latency_ms</text>
+    <text x="352" y="566" font-size="10" fill="#888">审计流水，不加软删</text>
+  </g>
+
+  <!-- message_sources -->
+  <g>
+    <rect x="620" y="470" width="200" height="120" rx="4" fill="#f7f7f7" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="620" y="470" width="200" height="26" rx="4" fill="#7a99b8"/>
+    <text x="720" y="488" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">message_sources（V8）</text>
+    <text x="632" y="512" font-size="11" fill="#222">id PK · message_id FK</text>
+    <text x="632" y="530" font-size="11" fill="#222">chunk_id（逻辑关联 chunks）</text>
+    <text x="632" y="548" font-size="11" fill="#222">quote_text（原文片段）</text>
+    <text x="632" y="566" font-size="10" fill="#888">审计流水，不加软删</text>
+  </g>
+
+  <!-- evaluation_runs -->
+  <g>
+    <rect x="60" y="630" width="250" height="100" rx="4" fill="#eaf2fb" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="60" y="630" width="250" height="26" rx="4" fill="#33628f"/>
+    <text x="185" y="648" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">evaluation_runs（V9）</text>
+    <text x="72" y="672" font-size="11" fill="#222">id PK · status · dataset_hash</text>
+    <text x="72" y="690" font-size="11" fill="#222">metrics_by_cutoff（JSON）· config_snapshot</text>
+    <text x="72" y="708" font-size="10" fill="#888">只 ADMIN 可发起</text>
+  </g>
+
+  <!-- evaluation_case_results -->
+  <g>
+    <rect x="400" y="630" width="250" height="100" rx="4" fill="#f7f7f7" stroke="#33628f" stroke-width="1.5"/>
+    <rect x="400" y="630" width="250" height="26" rx="4" fill="#7a99b8"/>
+    <text x="525" y="648" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">evaluation_case_results（V9）</text>
+    <text x="412" y="672" font-size="11" fill="#222">id PK · run_id FK · case_id</text>
+    <text x="412" y="690" font-size="11" fill="#222">outcome · error · leaked_prompt</text>
+    <text x="412" y="708" font-size="10" fill="#888">UNIQUE(run_id, case_id) 防重复拉低均值</text>
+  </g>
+
+  <!-- 连线 -->
+  <line x1="160" y1="180" x2="160" y2="250" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="168" y="220" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="260" y1="105" x2="340" y2="105" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="292" y="98" font-size="10" fill="#33628f">1:N 拥有</text>
+
+  <line x1="550" y1="90" x2="620" y2="95" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <line x1="260" y1="80" x2="620" y2="80" stroke="#33628f" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#fk)"/>
+  <text x="420" y="72" font-size="10" fill="#33628f">N:M 成员关系</text>
+
+  <line x1="445" y1="180" x2="445" y2="250" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="453" y="220" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="550" y1="300" x2="620" y2="300" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="558" y="292" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="500" y1="400" x2="900" y2="400" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="640" y="392" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="160" y1="570" x2="160" y2="470" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="168" y="525" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="260" y1="525" x2="340" y2="525" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="288" y="517" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="550" y1="525" x2="620" y2="525" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="560" y="517" font-size="10" fill="#33628f">1:N</text>
+
+  <line x1="720" y1="470" x2="935" y2="400" stroke="#33628f" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#fk)"/>
+  <text x="800" y="430" font-size="10" fill="#33628f">chunk_id 逻辑引用（无物理 FK）</text>
+
+  <line x1="310" y1="680" x2="400" y2="680" stroke="#33628f" stroke-width="1.5" marker-end="url(#fk)"/>
+  <text x="345" y="672" font-size="10" fill="#33628f">1:N</text>
+</svg>

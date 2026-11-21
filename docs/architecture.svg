@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" font-family="Microsoft YaHei, PingFang SC, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#555"/>
+    </marker>
+    <marker id="arrowAsync" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#c0392b"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="620" fill="#ffffff"/>
+  <text x="480" y="30" text-anchor="middle" font-size="18" font-weight="bold" fill="#222">KnowledgeHub AI 架构（第 12 周定稿）</text>
+
+  <!-- 客户端 -->
+  <rect x="30" y="70" width="130" height="50" rx="6" fill="#eaf2fb" stroke="#4a7ebb" stroke-width="1.5"/>
+  <text x="95" y="100" text-anchor="middle" font-size="14" fill="#1a3a5c">前端 / 调用方</text>
+
+  <!-- 过滤器链 -->
+  <rect x="210" y="55" width="180" height="80" rx="6" fill="#fdf6e3" stroke="#b58900" stroke-width="1.5"/>
+  <text x="300" y="78" text-anchor="middle" font-size="13" font-weight="bold" fill="#7a5d00">入口过滤器链</text>
+  <text x="300" y="98" text-anchor="middle" font-size="11" fill="#7a5d00">RequestId → Security</text>
+  <text x="300" y="115" text-anchor="middle" font-size="11" fill="#7a5d00">→ RateLimit → Idempotency</text>
+
+  <!-- Controller -->
+  <rect x="440" y="55" width="150" height="80" rx="6" fill="#f3eaf9" stroke="#8e6bbf" stroke-width="1.5"/>
+  <text x="515" y="78" text-anchor="middle" font-size="13" font-weight="bold" fill="#4a2d78">Controller 层</text>
+  <text x="515" y="98" text-anchor="middle" font-size="11" fill="#4a2d78">只做 HTTP 协议适配</text>
+  <text x="515" y="115" text-anchor="middle" font-size="11" fill="#4a2d78">6 个 · 31 个接口</text>
+
+  <!-- Service 模块 -->
+  <rect x="640" y="55" width="290" height="80" rx="6" fill="#eafaf1" stroke="#2e8b57" stroke-width="1.5"/>
+  <text x="785" y="78" text-anchor="middle" font-size="13" font-weight="bold" fill="#1d5c38">Service 层（业务规则 / 事务 / 编排）</text>
+  <text x="785" y="98" text-anchor="middle" font-size="11" fill="#1d5c38">auth · knowledge · document</text>
+  <text x="785" y="115" text-anchor="middle" font-size="11" fill="#1d5c38">retrieval · conversation · evaluation</text>
+
+  <!-- 基础设施 -->
+  <text x="480" y="185" text-anchor="middle" font-size="13" font-weight="bold" fill="#555">—— 同步依赖 ——</text>
+
+  <rect x="40" y="205" width="160" height="66" rx="6" fill="#fff5f5" stroke="#c0392b" stroke-width="1.5"/>
+  <text x="120" y="230" text-anchor="middle" font-size="13" font-weight="bold" fill="#8e2a1c">MySQL 8</text>
+  <text x="120" y="250" text-anchor="middle" font-size="11" fill="#8e2a1c">12 张表 · 关系数据</text>
+  <text x="120" y="264" text-anchor="middle" font-size="10" fill="#8e2a1c">软删除 · 状态机 · ACL</text>
+
+  <rect x="230" y="205" width="160" height="66" rx="6" fill="#fff5f5" stroke="#c0392b" stroke-width="1.5"/>
+  <text x="310" y="230" text-anchor="middle" font-size="13" font-weight="bold" fill="#8e2a1c">Elasticsearch 8.17</text>
+  <text x="310" y="250" text-anchor="middle" font-size="11" fill="#8e2a1c">BM25(IK) + kNN 向量</text>
+  <text x="310" y="264" text-anchor="middle" font-size="10" fill="#8e2a1c">RRF 融合 · filter 权限</text>
+
+  <rect x="420" y="205" width="160" height="66" rx="6" fill="#fff5f5" stroke="#c0392b" stroke-width="1.5"/>
+  <text x="500" y="230" text-anchor="middle" font-size="13" font-weight="bold" fill="#8e2a1c">Redis 7</text>
+  <text x="500" y="250" text-anchor="middle" font-size="11" fill="#8e2a1c">缓存 · 幂等 · 令牌桶限流</text>
+  <text x="500" y="264" text-anchor="middle" font-size="10" fill="#8e2a1c">全部 fail-open + 降级标记</text>
+
+  <rect x="610" y="205" width="160" height="66" rx="6" fill="#fff5f5" stroke="#c0392b" stroke-width="1.5"/>
+  <text x="690" y="230" text-anchor="middle" font-size="13" font-weight="bold" fill="#8e2a1c">MinIO</text>
+  <text x="690" y="250" text-anchor="middle" font-size="11" fill="#8e2a1c">文档原件对象存储</text>
+  <text x="690" y="264" text-anchor="middle" font-size="10" fill="#8e2a1c">随机 file_key · 预签名下载</text>
+
+  <rect x="800" y="205" width="130" height="66" rx="6" fill="#fff5f5" stroke="#c0392b" stroke-width="1.5"/>
+  <text x="865" y="230" text-anchor="middle" font-size="13" font-weight="bold" fill="#8e2a1c">Spring AI</text>
+  <text x="865" y="250" text-anchor="middle" font-size="11" fill="#8e2a1c">Embedding / Chat</text>
+  <text x="865" y="264" text-anchor="middle" font-size="10" fill="#8e2a1c">超时与重试受控</text>
+
+  <!-- 异步链路 -->
+  <text x="480" y="315" text-anchor="middle" font-size="13" font-weight="bold" fill="#555">—— 异步文档处理链路 ——</text>
+
+  <rect x="120" y="340" width="170" height="60" rx="6" fill="#fef9e7" stroke="#b7950b" stroke-width="1.5"/>
+  <text x="205" y="364" text-anchor="middle" font-size="13" font-weight="bold" fill="#7a6510">RabbitMQ</text>
+  <text x="205" y="384" text-anchor="middle" font-size="11" fill="#7a6510">手动 ack · 指数退避重试 · 死信</text>
+
+  <rect x="370" y="340" width="170" height="60" rx="6" fill="#fef9e7" stroke="#b7950b" stroke-width="1.5"/>
+  <text x="455" y="364" text-anchor="middle" font-size="13" font-weight="bold" fill="#7a6510">Task Consumer</text>
+  <text x="455" y="384" text-anchor="middle" font-size="11" fill="#7a6510">CAS 领取 · 状态机推进</text>
+
+  <rect x="620" y="340" width="200" height="60" rx="6" fill="#fef9e7" stroke="#b7950b" stroke-width="1.5"/>
+  <text x="720" y="364" text-anchor="middle" font-size="13" font-weight="bold" fill="#7a6510">解析 → 切分 → 向量化</text>
+  <text x="720" y="384" text-anchor="middle" font-size="11" fill="#7a6510">PDFBox · content_hash · 策略版本</text>
+
+  <!-- 连线：同步 -->
+  <line x1="160" y1="100" x2="210" y2="100" stroke="#555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="390" y1="95" x2="440" y2="95" stroke="#555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="590" y1="95" x2="640" y2="95" stroke="#555" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <line x1="720" y1="135" x2="310" y2="205" stroke="#555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="760" y1="135" x2="865" y2="205" stroke="#555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="660" y1="135" x2="500" y2="205" stroke="#555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="680" y1="135" x2="690" y2="205" stroke="#555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="700" y1="135" x2="120" y2="205" stroke="#555" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <!-- 连线：异步 -->
+  <line x1="205" y1="400" x2="205" y2="440" stroke="#c0392b" stroke-width="1.5" marker-end="url(#arrowAsync)"/>
+  <line x1="290" y1="370" x2="370" y2="370" stroke="#c0392b" stroke-width="1.5" marker-end="url(#arrowAsync)"/>
+  <line x1="540" y1="370" x2="620" y2="370" stroke="#c0392b" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#arrowAsync)"/>
+  <line x1="720" y1="400" x2="720" y2="440" stroke="#c0392b" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#arrowAsync)"/>
+  <line x1="785" y1="135" x2="760" y2="335" stroke="#c0392b" stroke-width="1.2" stroke-dasharray="6,4" marker-end="url(#arrowAsync)"/>
+
+  <!-- 数据流说明 -->
+  <rect x="60" y="455" width="840" height="140" rx="8" fill="#f7f7f7" stroke="#bbb"/>
+  <text x="480" y="482" text-anchor="middle" font-size="13" font-weight="bold" fill="#333">RAG 问答数据流（一次 POST /conversations/{id}/messages）</text>
+  <text x="90" y="510" font-size="12" fill="#333">1. 限流（令牌桶）→ 幂等 → ConversationGuard 鉴权（ACL 两层：用户↔KB）</text>
+  <text x="90" y="532" font-size="12" fill="#333">2. 读历史消息 → RetrievalService 混合检索（BM25 + kNN → RRF，权限 filter 在查询层）</text>
+  <text x="90" y="554" font-size="12" fill="#333">3. 组装上下文（条数+字符双预算）→ Spring AI Chat（温度 0.2 · maxTokens 1024 · 读超时 60s）</text>
+  <text x="90" y="576" font-size="12" fill="#333">4. 抽取 [n] 引用 → 服务端校验属于本次召回集合 → 落 messages + message_sources（quote_text 原文）</text>
+</svg>

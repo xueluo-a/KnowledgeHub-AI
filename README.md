@@ -20,12 +20,17 @@ docker run -d --name knowledgehub-rabbitmq \
   -e RABBITMQ_DEFAULT_PASS=knowledgehub \
   -p 5672:5672 -p 15672:15672 rabbitmq:3-management
 
-# 3. 配模型 key（embedding 与 chat 共用一个 OpenAI 兼容 key 时）
-export OPENAI_API_KEY=sk-...
+# 3. 准备环境变量（全部地址/账号/密钥都在这个文件里，yml 不留默认值）
+cp .env.example .env
+#    然后编辑 .env，至少填 OPENAI_API_KEY；本机起的容器地址是 127.0.0.1
 
 # 4. 启动（Flyway 自动建表到 V9；ES 索引由应用启动时自动创建）
+#    必须在项目根目录执行：spring.config.import 用 file:.env，
+#    那是相对「进程工作目录」解析的，从别处启动会读不到 .env
 ./mvnw spring-boot:run
 ```
+
+`.env` 只用于本机与自建部署，已进 `.gitignore`。放到容器里跑时改用平台的环境变量注入，键名与本文件完全一致（同一套 `${...}` 占位符，两种来源都认）。
 
 启动后：
 
@@ -53,25 +58,33 @@ src/main/java/com/knowledgehub/
 └── evaluation/  # 60 题评测集、Recall@K/MRR/引用准确率/泄漏检测，异步执行落库
 ```
 
-12 周的逐周设计与取舍记录在 `开发文档/`（第 01~11 周，每篇都是九节结构：为什么 / 完整代码 / 逐段解释 / 验收标准 / 面试追问）。
+12 周的逐周设计与取舍记录在 `开发文档/`（第 01~12 周，每篇都是九节结构：为什么 / 完整代码 / 逐段解释 / 验收标准 / 面试追问）。
 
 ## 配置
 
-全部配置集中在 `src/main/resources/application.yml`，每个值都带「为什么是这个数」的注释。敏感项用环境变量覆盖，本地默认值只用于开发：
+配置分两层：
 
-| 环境变量 | 覆盖什么 | 不配的默认行为 |
+- `src/main/resources/application.yml`：**结构**。参数值、阈值、TTL、超时、并发，每个都带「为什么是这个数」的注释。这一层不含任何环境相关的值。
+- `.env`（项目根目录，已 gitignore）：**环境**。地址、端口、账号、密码、密钥、模型名，共 28 个键。模板见 `.env.example`。
+
+yml 里只写 `${KEY}` 占位符、**不写默认值**。这样"忘了配"的表现是启动时报 `Could not resolve placeholder 'DB_HOST'`，而不是悄悄连到开发机的数据库、或者拿 dev 的 JWT 密钥签线上 token。代价是新环境必须复制 `.env.example` 后填值，不能零配置起跑。
+
+加载方式是 `spring.config.import: optional:file:.env[.properties]`，所以 `.env` 走 properties 语法：**不写 `export` 前缀、值不加引号、反斜杠要转义**，并且必须在项目根目录启动。
+
+| 键 | 作用 | 本地默认（见 `.env.example`） |
 |---|---|---|
-| `DB_HOST` `DB_PORT` `DB_USER` `DB_PASSWORD` | MySQL | 连 `192.168.60.130:3307`（compose 默认值） |
-| `RABBITMQ_HOST` `RABBITMQ_PORT` `RABBITMQ_USER` `RABBITMQ_PASSWORD` | MQ | 连 `192.168.60.130:5672` |
-| `REDIS_HOST` `REDIS_PORT` `REDIS_PASSWORD` | Redis | 连 `192.168.60.130:6380` |
-| `MINIO_ENDPOINT` `MINIO_ACCESS_KEY` `MINIO_SECRET_KEY` `MINIO_BUCKET` | 对象存储 | 连本机 compose 起的 MinIO |
-| `ES_URI` `ES_USERNAME` `ES_PASSWORD` | Elasticsearch | 连 `192.168.60.130:9200`，无认证 |
+| `DB_HOST` `DB_PORT` `DB_NAME` `DB_USER` `DB_PASSWORD` | MySQL | `127.0.0.1:3307/knowledgehub` |
+| `RABBITMQ_HOST` `RABBITMQ_PORT` `RABBITMQ_USER` `RABBITMQ_PASSWORD` | MQ | `127.0.0.1:5672` |
+| `REDIS_HOST` `REDIS_PORT` `REDIS_PASSWORD` | Redis | `127.0.0.1:6380`，密码须与 compose 的 `--requirepass` 一致 |
+| `MINIO_ENDPOINT` `MINIO_ACCESS_KEY` `MINIO_SECRET_KEY` `MINIO_BUCKET` | 对象存储 | `127.0.0.1:9000` |
+| `ES_URI` `ES_USERNAME` `ES_PASSWORD` | Elasticsearch | `127.0.0.1:9200`；关了 xpack 时用户名密码留空 |
 | `ES_CONTENT_ANALYZER` `ES_SEARCH_ANALYZER` | 索引分词器 | `ik_max_word` / `ik_smart` |
-| `OPENAI_API_KEY` | embedding + chat 两个模型 | **启动即失败**（刻意：缺 key 的"能启动"比启动失败更难排查） |
-| `CHAT_BASE_URL` `CHAT_MODEL` | chat 端点与模型 | OpenAI 官方 / `gpt-4o-mini` |
-| `EMBEDDING_BASE_URL` | embedding 端点 | OpenAI 官方 |
-| `JWT_SECRET` | JWT 签名 | 仓库里的 dev-only 值，**生产必须覆盖** |
+| `OPENAI_API_KEY` | embedding + chat 两个模型 | **模板里留空，必须自己填**，否则启动即失败（刻意：缺 key 的"能启动"比启动失败更难排查） |
+| `CHAT_BASE_URL` `CHAT_MODEL` `EMBEDDING_BASE_URL` | 模型端点与名称 | 模板给的是示例域名，需替换 |
+| `JWT_SECRET` | JWT 签名 | 模板给的是 `change-me-...`，**部署必须换**；换值会让所有已签发 token 失效 |
 | `EVAL_DATASET` `EVAL_CORPUS` | 评测题集/语料位置 | 用打进 jar 的 classpath 资产 |
+
+yml 里唯一仍带默认值的两个 `${...}` 是 `${knowledgehub.upload.max-file-size:20MB}` 和 `${knowledgehub.upload.max-request-size:25MB}`——它们引用的是**同一文件内的另一个键**，不是环境变量，默认值保留是为了键名写错时不至于静默变成"不限大小"。
 
 ## 测试
 
