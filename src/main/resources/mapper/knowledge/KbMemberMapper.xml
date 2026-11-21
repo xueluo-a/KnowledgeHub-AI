@@ -41,4 +41,40 @@
           AND kb.deleted = 0
     </select>
 
+    <!--
+      成员管理页的列表。
+      m.member_role AS role：对外字段名统一叫 role，不把表结构的命名泄漏到接口层。
+      m.created_at  AS joined_at：语义是"加入时间"，列名要对得上 DTO 字段 joinedAt。
+      ORDER BY FIELD(...)：让 OWNER 排最前，其次是 EDITOR，VIEWER 最后。
+        用 FIELD 而不是 CASE WHEN 是因为它更短，且成员数很小，排序不进索引也无所谓。
+        末尾补 m.id 兜底：同一角色的多个成员之间必须有确定顺序，否则每次刷新行序会跳。
+   
+    -->
+    <select id="selectMembersWithUser" resultType="com.knowledgehub.knowledge.dto.KbMemberRow">
+        SELECT m.user_id,
+               m.member_role AS role,
+               m.created_at  AS joined_at,
+               u.username,
+               u.display_name
+        FROM kb_members m
+                 JOIN users u ON u.id = m.user_id
+                 JOIN knowledge_bases kb ON kb.id = m.kb_id
+        WHERE m.kb_id = #{kbId}
+          AND kb.deleted = 0
+        ORDER BY FIELD(m.member_role, 'OWNER', 'EDITOR', 'VIEWER'), m.id
+    </select>
+
+    <!--
+      锁住某库全部 OWNER 行，供"最后一个 OWNER 不能动"的判断使用。
+      FOR UPDATE 是必须的：不加锁时两个 OWNER 同时退出会各自读到"还有一个别人"，
+      各自删成功，库里变成 0 个 OWNER。详细理由见 KbMemberMapper 的方法注释。
+    -->
+    <select id="selectOwnersForUpdate" resultType="com.knowledgehub.knowledge.entity.KbMember">
+        SELECT id, kb_id, user_id, member_role, created_at, updated_at
+        FROM kb_members
+        WHERE kb_id = #{kbId}
+          AND member_role = 'OWNER'
+            FOR UPDATE
+    </select>
+
 </mapper>
