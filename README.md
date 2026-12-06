@@ -1,128 +1,191 @@
 # KnowledgeHub AI
 
-企业知识库 + RAG 智能问答平台。上传文档 → 异步解析切分 → ES 双路索引（BM25 + 向量）→ 混合检索 → 大模型回答，**每个论断都带可回溯的原文引用**。
+[![Java](https://img.shields.io/badge/Java-21-blue.svg)](https://openjdk.org/projects/jdk/21/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![Elasticsearch](https://img.shields.io/badge/Elasticsearch-8.17.8-yellow.svg)](https://www.elastic.co/)
+[![Spring AI](https://img.shields.io/badge/Spring%20AI-1.0.0-purple.svg)](https://spring.io/projects/spring-ai)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
-技术栈：Java 21 · Spring Boot 3.5.16 · MySQL 8 · Elasticsearch 8.17（IK 分词 + dense_vector kNN）· Redis 7 · MinIO · RabbitMQ · Spring AI · MyBatis-Plus + Flyway
+面向多知识库协作与企业文档检索场景的 **RAG 知识管理后端系统**（基于 Java 21 + Spring Boot 3）。  
+涵盖 **认证鉴权与知识库级 ACL**、**MinIO + RabbitMQ 可靠异步文档摄入**、**Elasticsearch IK + kNN 混合检索（RRF 融合）**、**带引用校验防幻觉的多轮 RAG 问答**、**离线 RAG 评测引擎** 以及 **Redis Cache-Aside / 幂等 / Lua 令牌桶限流**。
 
-![架构图](docs/architecture.svg)
+---
 
-## 一分钟跑起来
+## 核心特性
 
-前置：JDK 21、Maven 3.9+、Docker（本机有 Docker 时可直接跑集成测试）。
+- **双 Token 认证与细粒度知识库权限（ACL）**
+  - 无状态 JWT Access Token（15 分钟）+ 数据库哈希存储、旋转作废的 Refresh Token（7 天）。
+  - 知识库成员分级授权（`OWNER` / `EDITOR` / `VIEWER`），对越权访问统一返回 `404 RESOURCE_NOT_FOUND` 防止资源 ID 枚举，并在删除/降级最后一个 `OWNER` 时通过 `SELECT ... FOR UPDATE` 并发保护。
+- **可靠的异步文档处理流水线**
+  - **四重上传校验**：扩展名白名单（`pdf` / `md` / `txt`）→ 文件魔数与编码内容嗅探 → 单文件大小（20MB）与单库篇数（500 篇）限额 → 同库 SHA-256 重复拦截。
+  - **存储与调度分离**：文件直传 MinIO，接口仅落库与发布消息；RabbitMQ 配置 `publisher-confirm`、手动 ACK、`prefetch=1`、指数退避重试、死信队列及数据库兜底重扫器，配合 `UPDATE ... WHERE status = ...` 状态机 CAS 抢占。
+  - **页码感知解析与分块**：基于 Apache PDFBox 按页抽取文本并保留页码映射，结合段边界合并与长度硬切（`TextChunker`），保留 `content_hash` 与 `chunking_version`。
+- **混合检索与索引版本一致性**
+  - Elasticsearch 单索引同时承载 `ik_max_word`/`ik_smart` BM25 文本与 `dense_vector`（HNSW）向量字段，并在查询阶段通过 `filter` 注入用户可访问知识库范围（`selectAccessibleKbIds`），从结构上杜绝检索越权。
+  - 支持 `KEYWORD` / `VECTOR` / `HYBRID`（RRF 倒数排名融合，常数 `k=60`），并通过 `doc_version` 控制异步写入顺序及单文档/整库索引重建。
+- **严谨的 RAG 问答与引用闭环**
+  - 基于条数（默认 8 条）与字符数（默认 6000 字符）双预算组装上下文，结合多轮历史对话（默认保留 3 轮）构建提示词。
+  - 服务端抽取模型返回的 `[n]` 引用编号并校验是否完全落在本轮召回结果集内：无召回或引用全部越界时以业务成功态拒答（`HTTP 200` + `refused=true` + `NO_CONTEXT` / `INVALID_CITATION`），与上游模型不可用（`503 LLM_UNAVAILABLE`）严格区分。
+- **内置 RAG 离线评测体系**
+  - 基于带 `dataset_hash` 校验的题集与语料，异步评估检索指标（`Recall@K`、`MRR`、K 曲线）与生成/权限安全指标（`refusalAccuracy`、`citationPrecision`、`citationRecall`、`leakCount`、`promptLeakCount`）。
+- **高可用与接口防护**
+  - 知识库基础元数据采用 Redis Cache-Aside（事务提交后失效 + 空值防穿透，权限判定不落缓存）。
+  - 写接口支持双模式幂等：`Idempotency-Key` 请求头（24h 长窗口，5xx 自动释放）+ 请求体摘要自动防重（5s 窗口）。
+  - 基于 Redis Lua 脚本原子执行令牌桶限流（按 `auth` / `chat` / `retrieval` / `heavy` / `default` 分桶，Redis 异常时 fail-open 降级）。
+
+---
+
+## 系统架构与数据模型
+
+### 总体架构
+
+![KnowledgeHub AI 系统架构](docs/architecture.svg)
+
+### 数据库 ER 图（Flyway V1–V9 共 12 张核心表）
+
+![KnowledgeHub AI ER 图](docs/er-diagram.svg)
+
+---
+
+## 技术栈
+
+| 类别 | 组件与版本 | 用途说明 |
+|---|---|---|
+| 核心框架 | Java 21 · Spring Boot 3.5.16 · Spring Security | Web 服务、参数校验、Filter 防护链、认证授权 |
+| AI 接入 | Spring AI 1.0.0 (`spring-ai-openai`) | OpenAI 兼容 ChatModel / EmbeddingModel 接入与受控重试 |
+| 持久层与迁移 | MySQL 8.0 · MyBatis-Plus 3.5.17 · Flyway | 业务主存储、SQL 控制、V1–V9 增量结构迁移 |
+| 检索与向量 | Elasticsearch 8.17.8 · `elasticsearch-java` · `analysis-ik` | 中文分词 BM25 全文检索 + HNSW 向量 kNN 与 RRF 融合 |
+| 异步与存储 | RabbitMQ 3.13 · MinIO | 文档解析/清理任务可靠投递、死信重试与原件对象存储 |
+| 缓存与防护 | Redis 7 · Lettuce · Lua (`token_bucket.lua`) | Cache-Aside、并发幂等锁、原子令牌桶限流 |
+| 文档与接口 | Apache PDFBox 3.0.8 · Springdoc OpenAPI 2.8.9 · JJWT 0.12.7 | PDF 抽取、Swagger UI 在线文档、JWT 双令牌签发校验 |
+| 测试与压测 | JUnit 5 · Mockito · Testcontainers · k6 | 单元测试、真实容器集成测试与读写/问答压测脚本 |
+
+---
+
+## 模块结构
+
+```text
+.
+├── docker-compose.yml                  # 本地一键中间件编排（MySQL / MinIO / RabbitMQ / ES+IK / Redis）
+├── .env.example                        # 环境变量配置模板
+├── docs/
+│   ├── api.md                          # REST API 接口参考文档
+│   ├── architecture.svg                # 系统架构图
+│   ├── er-diagram.svg                  # 数据库 ER 图
+│   └── loadtest/                       # k6 压测脚本与执行指南
+└── src/
+    ├── main/java/com/knowledgehub/
+    │   ├── auth/                       # 注册登录、双 Token 刷新、用户目录搜索
+    │   ├── common/                     # 统一响应信封、异常处理、幂等过滤器、Lua 令牌桶限流
+    │   ├── knowledge/                  # 知识库 CRUD、成员管理、ACL、Redis Cache-Aside
+    │   ├── document/                   # 文档上传校验、MinIO 存储、RabbitMQ 异步任务、PDF 切分解析
+    │   ├── retrieval/                  # Embedding 批处理、ES 单索引写入/重建、RRF 混合检索
+    │   ├── conversation/               # 多轮会话、上下文裁剪、RAG 问答、引用校验
+    │   └── evaluation/                 # 数据集加载、Recall/MRR/引用/越权评测流水线
+    └── main/resources/
+        ├── application.yml             # 统一配置与占位符映射
+        ├── db/migration/               # Flyway V1~V9 SQL 脚本
+        ├── evaluation/                 # 内置示例评测数据集与语料
+        ├── mapper/                     # MyBatis XML 映射文件
+        └── redis/token_bucket.lua      # 原子令牌桶限流 Lua 脚本
+```
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+
+- **JDK 21**
+- **Maven 3.9+**（或使用仓库自带 `./mvnw` / `mvnw.cmd`）
+- **Docker & Docker Compose**
+- 一个兼容 OpenAI 协议的模型 API Key（用于 Chat 与 Embedding，如 OpenAI、阿里云百炼、SiliconFlow 或本地 Ollama）
+
+### 2. 配置环境变量
+
+在仓库根目录复制模板文件并填写模型端点与密钥：
 
 ```bash
-# 1. 起依赖容器（MySQL 3307 / MinIO 9000+9001 / ES 9200 / Redis 6380）
-docker compose -f src/main/resources/docker-compose.yml up -d
-
-# 2. 起 RabbitMQ（compose 里没有这个服务，见下方"已知缺口"）
-docker run -d --name knowledgehub-rabbitmq \
-  -e RABBITMQ_DEFAULT_USER=knowledgehub \
-  -e RABBITMQ_DEFAULT_PASS=knowledgehub \
-  -p 5672:5672 -p 15672:15672 rabbitmq:3-management
-
-# 3. 准备环境变量（全部地址/账号/密钥都在这个文件里，yml 不留默认值）
 cp .env.example .env
-#    然后编辑 .env，至少填 OPENAI_API_KEY；本机起的容器地址是 127.0.0.1
-
-# 4. 启动（Flyway 自动建表到 V9；ES 索引由应用启动时自动创建）
-#    必须在项目根目录执行：spring.config.import 用 file:.env，
-#    那是相对「进程工作目录」解析的，从别处启动会读不到 .env
-./mvnw spring-boot:run
 ```
 
-`.env` 只用于本机与自建部署，已进 `.gitignore`。放到容器里跑时改用平台的环境变量注入，键名与本文件完全一致（同一套 `${...}` 占位符，两种来源都认）。
+编辑 `.env` 中的模型配置（注意：`CHAT_BASE_URL` 与 `EMBEDDING_BASE_URL` **不要**携带末尾 `/v1`，且 `EMBEDDING_DIMENSION` 需与所用向量模型输出维度严格一致）：
 
-启动后：
-
-| 入口 | 地址 | 说明 |
-|---|---|---|
-| Swagger UI | http://localhost:8080/swagger-ui.html | 全部接口可在线试调 |
-| 健康检查 | http://localhost:8080/actuator/health | 匿名可访问 |
-| 指标 | http://localhost:8080/actuator/metrics | 需 ADMIN 角色 |
-| MinIO 控制台 | http://localhost:9001 | knowledgehub / knowledgehub-minio-secret |
-
-**第一个请求**：`POST /api/v1/auth/register` 注册 → `POST /api/v1/auth/login` 拿 accessToken → 带 `Authorization: Bearer <token>` 调业务接口。把某个用户提为管理员：`UPDATE users SET role = 'ADMIN' WHERE username = '...'`（评测接口与 `/actuator/metrics` 需要）。
-
-**演示主线**：建知识库 → 上传 PDF/MD/TXT（约 10 秒内状态从 UPLOADED 走到 READY）→ `POST /api/v1/retrieval/search` 试检索 → 建会话提问 → 回答里的 `[n]` 点开就是原文片段。精确命令见 [docs/demo-script.md](docs/demo-script.md)。
-
-## 目录结构
-
-```
-src/main/java/com/knowledgehub/
-├── common/      # ApiResponse/错误码/全局异常/requestId/分页排序白名单/Redis/缓存/幂等/限流
-├── auth/        # JWT 认证、注册登录刷新、两层 ACL 的底层用户体系
-├── knowledge/   # 知识库 CRUD、软删除、成员角色（OWNER/EDITOR/VIEWER）、Cache-Aside
-├── document/    # 文档元数据、状态机、MinIO 存储、上传校验、解析切分、重建、MQ 任务
-├── retrieval/   # ES 索引（IK + dense_vector）、BM25/向量/RRF 混合检索、embedding
-├── conversation/# 会话与消息、RAG 组装、引用抽取与服务端校验、拒答
-└── evaluation/  # 60 题评测集、Recall@K/MRR/引用准确率/泄漏检测，异步执行落库
+```properties
+CHAT_BASE_URL=https://api.openai.com
+EMBEDDING_BASE_URL=https://api.openai.com
+OPENAI_API_KEY=your-api-key-here
+CHAT_MODEL=gpt-4o-mini
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_DIMENSION=1536
 ```
 
-12 周的逐周设计与取舍记录在 `开发文档/`（第 01~12 周，每篇都是九节结构：为什么 / 完整代码 / 逐段解释 / 验收标准 / 面试追问）。
-
-## 配置
-
-配置分两层：
-
-- `src/main/resources/application.yml`：**结构**。参数值、阈值、TTL、超时、并发，每个都带「为什么是这个数」的注释。这一层不含任何环境相关的值。
-- `.env`（项目根目录，已 gitignore）：**环境**。地址、端口、账号、密码、密钥、模型名，共 28 个键。模板见 `.env.example`。
-
-yml 里只写 `${KEY}` 占位符、**不写默认值**。这样"忘了配"的表现是启动时报 `Could not resolve placeholder 'DB_HOST'`，而不是悄悄连到开发机的数据库、或者拿 dev 的 JWT 密钥签线上 token。代价是新环境必须复制 `.env.example` 后填值，不能零配置起跑。
-
-加载方式是 `spring.config.import: optional:file:.env[.properties]`，所以 `.env` 走 properties 语法：**不写 `export` 前缀、值不加引号、反斜杠要转义**，并且必须在项目根目录启动。
-
-| 键 | 作用 | 本地默认（见 `.env.example`） |
-|---|---|---|
-| `DB_HOST` `DB_PORT` `DB_NAME` `DB_USER` `DB_PASSWORD` | MySQL | `127.0.0.1:3307/knowledgehub` |
-| `RABBITMQ_HOST` `RABBITMQ_PORT` `RABBITMQ_USER` `RABBITMQ_PASSWORD` | MQ | `127.0.0.1:5672` |
-| `REDIS_HOST` `REDIS_PORT` `REDIS_PASSWORD` | Redis | `127.0.0.1:6380`，密码须与 compose 的 `--requirepass` 一致 |
-| `MINIO_ENDPOINT` `MINIO_ACCESS_KEY` `MINIO_SECRET_KEY` `MINIO_BUCKET` | 对象存储 | `127.0.0.1:9000` |
-| `ES_URI` `ES_USERNAME` `ES_PASSWORD` | Elasticsearch | `127.0.0.1:9200`；关了 xpack 时用户名密码留空 |
-| `ES_CONTENT_ANALYZER` `ES_SEARCH_ANALYZER` | 索引分词器 | `ik_max_word` / `ik_smart` |
-| `OPENAI_API_KEY` | embedding + chat 两个模型 | **模板里留空，必须自己填**，否则启动即失败（刻意：缺 key 的"能启动"比启动失败更难排查） |
-| `CHAT_BASE_URL` `CHAT_MODEL` `EMBEDDING_BASE_URL` | 模型端点与名称 | 模板给的是示例域名，需替换 |
-| `JWT_SECRET` | JWT 签名 | 模板给的是 `change-me-...`，**部署必须换**；换值会让所有已签发 token 失效 |
-| `EVAL_DATASET` `EVAL_CORPUS` | 评测题集/语料位置 | 用打进 jar 的 classpath 资产 |
-
-yml 里唯一仍带默认值的两个 `${...}` 是 `${knowledgehub.upload.max-file-size:20MB}` 和 `${knowledgehub.upload.max-request-size:25MB}`——它们引用的是**同一文件内的另一个键**，不是环境变量，默认值保留是为了键名写错时不至于静默变成"不限大小"。
-
-## 测试
+### 3. 启动中间件基础设施
 
 ```bash
-./mvnw test
+docker compose up -d
 ```
 
-单元测试（17 个用例的两个纯逻辑类）无需任何外部依赖即可跑；集成测试基于 Testcontainers，会真实启动 MySQL 8 / Elasticsearch 8.17 / MinIO / Redis 四个容器（冷启动约 40~60 秒），**需要本机可用 Docker**。测试基类：`src/test/java/com/knowledgehub/support/IntegrationTestSupport.java`。
+初次启动会自动完成以下初始化（注意 ES IK 插件初始化容器需访问 `release.infinilabs.com` 下载与 8.17.8 匹配的插件词典）：
+- **MySQL 8.0**：映射宿主机端口 `3307`，库名 `knowledgehub`
+- **MinIO**：S3 API 端口 `9000`、控制台 `9001`，自动初始化桶 `knowledgehub-docs`
+- **RabbitMQ**：AMQP 端口 `5672`、管理控制台 `15672`
+- **Elasticsearch 8.17.8 + analysis-ik**：HTTP 端口 `9200`（本地开发单节点免密模式）
+- **Redis 7**：映射宿主机端口 `6380`，启用密码鉴权与 `allkeys-lru` 淘汰策略
 
-压测资产在 `docs/loadtest/`（k6 脚本 + 报告模板）。注意：压测报告目前**尚未产生任何数据**，模板中的数字等待实测填写。
+可通过 `docker compose ps` 确认所有容器健康就绪。
 
-## 关键设计（面试速查）
+### 4. 启动应用
 
-| 决策 | 一句话理由 |
-|---|---|
-| MySQL + ES 双写，不用 PG 单引擎 | 一致性能靠「版本比对 + 全量重建」补偿；MySQL/ES 是国内 JD 关键词权重最高的组合 |
-| 权限过滤写进 ES query 的 filter | 召回后再过滤会泄露存在性，且浪费 topK 名额 |
-| 引用必须服务端校验属于本次召回集合 | 模型编造的来源比"不知道"更有害；全部越界强制拒答 |
-| 缓存「数据」不缓存「决策」 | 角色过期 = 越权，名字过期 = 旧文案，不是一个量级的错误 |
-| 失效只在事务提交后 | 事务里删缓存会与「回源旧值→回填」交错，旧值被写回直到 TTL |
-| 幂等失败必须释放 key | 一次 5xx 不能把用户锁死整个 TTL |
-| 令牌桶用 Lua + Redis TIME | Java 侧五步并发会超发；多实例用应用时钟各补一次 = 速率变 N 倍 |
-| 三种保护全部 fail-open，但限流带 degraded 标记 | 辅助组件故障不该制造更大故障；但「限流没工作」不能被读成「系统健康」 |
-| 文档状态机只在服务端推进 | 客户端指定状态等于把不变量交给对手维护 |
+在仓库根目录运行（应用将自动执行 Flyway `V1`–`V9` 建表脚本）：
 
-完整版（含 15 个模拟面试问答）见 [docs/mock-interview.md](docs/mock-interview.md)。
+```bash
+# Linux / macOS
+./mvnw spring-boot:run
 
-## 已知缺口（诚实清单）
+# Windows PowerShell
+mvnw.cmd spring-boot:run
+```
 
-1. **压测未跑**：`docs/loadtest/report-template.md` 全待填，文档中没有任何性能数字。
-2. **docker-compose.yml 缺 RabbitMQ 服务**：第 5 周开发时用的是 VM 上单独起的 MQ，compose 里只有 `rabbitmq-data` 卷没有服务定义。
-3. **集成测试未在 CI 上跑过**：第 8~11 周的集成测试需要在有 Docker 的机器上验证。
-4. **第 2/3 周的 10 个单元测试类未补齐**（代码已交付，测试遗留）。
-5. **VM 3307 端口转发故障未修**：`vmnetnat.conf` 的 3307→VM 转发失效，宿主 `localhost:3307` 探测成功是假阳性。
-6. V2 范围外（明确不做）：多租户、Agent 工具调用、Prometheus/Grafana、CI、SSE 流式、查询改写。
+启动成功后访问：
+- **Swagger UI**：`http://localhost:8080/swagger-ui.html`
+- **健康检查**：`http://localhost:8080/actuator/health`
+- **接口文档**：[docs/api.md](docs/api.md)
 
-## 相关文档
+---
 
-- [接口文档](docs/api.md) · [ER 图](docs/er-diagram.svg) · [演示脚本](docs/demo-script.md)
-- [简历项目段落](docs/resume.md) · [模拟面试 15 问](docs/mock-interview.md)
-- [压测资产](docs/loadtest/) · [周开发文档](开发文档/)
+## 核心工程设计与权衡
+
+| 设计决策 | 实现方案 | 工程取舍与理由 |
+|---|---|---|
+| 检索与存储选型 | MySQL 存关系状态 + ES 单索引承载 BM25 & kNN | 贴合主流 Java 检索架构；BM25 与 `dense_vector` 同文档写入，避免双索引不一致，靠 `doc_version` 与重建任务保障最终一致 |
+| 权限隔离位置 | ES 查询层注入 `filter(kbIds)` | 召回后再过滤不仅浪费 `topK` 配额，还会泄露存在性；下推至查询层结构性隔离跨库数据 |
+| AI 模型集成 | 仅引入 `spring-ai-openai` 显式装配 Bean | 避开自动配置默认 10 次/180s 指数退避重试，显式控制 Embedding/Chat 各自超时与失败边界 |
+| 引用防幻觉 | 服务端编号映射 + 子集校验 | 不信任 LLM 自发输出的引用号；全量越界触发业务级 `200 refused`，与 `503 LLM_UNAVAILABLE` 明确解耦 |
+| 缓存与并发保护 | 仅缓存基础信息 + `afterCommit` 失效 + 双模式幂等 + Lua 令牌桶 | 成员角色实时查库防止权变更窗口越权；Lua 在 Redis 内原子取令牌并用服务端 `TIME` 避免多实例时钟漂移 |
+
+---
+
+## 测试与压测
+
+### 自动化测试
+
+项目测试分为两类：
+- **纯单元测试**（不依赖 Docker）：涵盖 API 信封、异常处理、切分解析、RRF 融合、引用校验、评测指标计算、幂等键与限流规则匹配等核心纯逻辑与 Web 层测试。
+  ```bash
+  ./mvnw test -DexcludedGroups=integration
+  ```
+- **容器集成测试**（标注 `@Tag("integration")`，基于 Testcontainers）：拉起真实 MySQL 8、Elasticsearch 8.17、MinIO 与 Redis 7 容器，覆盖上传下载、任务流水线、混合检索、缓存与限流准入控制等端到端链路（运行前需确保本机 Docker 可用）。
+  ```bash
+  ./mvnw test
+  ```
+
+### k6 性能压测
+
+压测脚本（缓存收益对比、限流验证、RAG 问答链路延迟观测）及详细执行步骤见 [docs/loadtest/README.md](docs/loadtest/README.md)。
+
+---
+
+## 开源许可
+
+本项目基于 [MIT License](LICENSE) 开源。

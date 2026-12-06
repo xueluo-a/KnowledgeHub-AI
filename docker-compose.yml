@@ -1,0 +1,175 @@
+# KnowledgeHub AI local development middleware stack.
+# Default mapped host ports match .env.example:
+#   MySQL 8.0 (3307), MinIO S3/Console (9000/9001),
+#   RabbitMQ AMQP/Management (5672/15672), Elasticsearch 8.17.8 (9200), Redis 7 (6380).
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: knowledgehub-mysql
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-knowledgehub}
+      MYSQL_USER: ${DB_USER:-knowledgehub}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-knowledgehub}
+      MYSQL_ROOT_PASSWORD: knowledgehub-root
+      TZ: UTC
+    command:
+      # Pin utf8mb4 and UTC across all connections and persisted DATETIME columns.
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      - --default-time-zone=+00:00
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pknowledgehub-root"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  minio:
+    image: pgsty/silo:latest
+    container_name: knowledgehub-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-knowledgehub}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-knowledgehub-minio-secret}
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    restart: unless-stopped
+
+  minio-init:
+    image: pgsty/mc:latest
+    container_name: knowledgehub-minio-init
+    depends_on:
+      - minio
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-knowledgehub}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-knowledgehub-minio-secret}
+      MINIO_BUCKET: ${MINIO_BUCKET:-knowledgehub-docs}
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 $${MINIO_ACCESS_KEY} $${MINIO_SECRET_KEY}; do
+        echo 'waiting for minio...'; sleep 2;
+      done;
+      mc mb --ignore-existing local/$${MINIO_BUCKET};
+      echo 'bucket ready';
+      "
+    restart: "no"
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: knowledgehub-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-knowledgehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-knowledgehub}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.8
+    container_name: knowledgehub-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+      - es-plugins:/usr/share/elasticsearch/plugins
+      # Mount only the IK dictionary config directory rather than $ES_HOME/config.
+      - es-ik-config:/usr/share/elasticsearch/config/analysis-ik
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+    depends_on:
+      elasticsearch-ik-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  elasticsearch-ik-init:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.8
+    container_name: knowledgehub-es-ik-init
+    user: root
+    volumes:
+      - es-plugins:/usr/share/elasticsearch/plugins
+      - es-ik-config:/usr/share/elasticsearch/config/analysis-ik
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        URL=https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-8.17.8.zip
+        curl -sSL -o /tmp/ik.zip "$URL"
+        if [ ! -d /usr/share/elasticsearch/plugins/analysis-ik ]; then
+          bin/elasticsearch-plugin install --batch file:///tmp/ik.zip
+        else
+          echo "analysis-ik already installed, skip install"
+        fi
+        rm -rf /tmp/ikcfg && mkdir -p /tmp/ikcfg
+        cd /tmp/ikcfg && "${JAVA_HOME:-/usr/share/elasticsearch/jdk}/bin/jar" xf /tmp/ik.zip config
+        mkdir -p /usr/share/elasticsearch/plugins/analysis-ik/config
+        cp -a /tmp/ikcfg/config/. /usr/share/elasticsearch/plugins/analysis-ik/config/
+        mkdir -p /usr/share/elasticsearch/config/analysis-ik
+        cp -a /tmp/ikcfg/config/. /usr/share/elasticsearch/config/analysis-ik/
+        echo "=== analysis-ik dictionaries ready ==="
+        ls -1 /usr/share/elasticsearch/config/analysis-ik/
+    restart: "no"
+
+  redis:
+    image: redis:7
+    container_name: knowledgehub-redis
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:-knowledgehub}
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-knowledgehub}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  minio-data:
+  rabbitmq-data:
+  es-data:
+  es-plugins:
+  es-ik-config:
+  redis-data:

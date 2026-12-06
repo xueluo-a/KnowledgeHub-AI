@@ -14,7 +14,7 @@
 //      否则每个请求都会拿到 503。
 //
 // 用法：
-//   k6 run -e BASE_URL=http://192.168.60.130:8080 -e CONVERSATION_ID=12 docs/loadtest/k6-chat.js
+//   k6 run -e BASE_URL=http://localhost:8080 -e CONVERSATION_ID=12 docs/loadtest/k6-chat.js
 //
 // 需要覆盖的变量：
 //   BASE_URL         应用地址

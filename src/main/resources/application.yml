@@ -74,12 +74,11 @@ spring:
       # 而 transferTo 到文件在同一个磁盘上是零拷贝的重命名，成本远低于 OOM 风险。
       file-size-threshold: 0
 
-  # Redis（第 11 周）：缓存 / 幂等 / 限流。
+  # Redis：缓存 / 幂等 / 限流。
   # 密码只在 .env 里。真正的安全边界不是"仓库里有没有默认密码"，而是
   #   "compose 里 redis 的 requirepass 与 .env 里的 REDIS_PASSWORD 是同一个值"。
-  #   注意 compose 的变量替换读的是它自己目录下的 .env（src/main/resources/.env），
-  #   读不到根目录这份；两边不一致的表现不是连接失败，而是所有命令 NOAUTH，
-  #   很容易被误判成"Redis 没起来"而白查半小时。
+  #   注意 compose 默认读取同级目录下的 .env（即仓库根目录 .env），两边不一致时的表现
+  #   不是连接失败，而是所有命令 NOAUTH，很容易被误判成"Redis 没起来"而白查半小时。
   data:
     redis:
       host: ${REDIS_HOST}
@@ -197,7 +196,7 @@ knowledgehub:
       search-analyzer: ${ES_SEARCH_ANALYZER}
 
     elasticsearch:
-      # 与 docker-compose 里的 elasticsearch 服务对应（宿主经 NAT 访问 VM 的 9200）
+      # 与根目录 docker-compose.yml 里的 elasticsearch 服务对应
       uris:
         - ${ES_URI}
       # docker-compose 关了 xpack.security，所以 .env 里这两个键留空（写成 "KEY="），

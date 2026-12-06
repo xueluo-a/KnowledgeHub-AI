@@ -263,7 +263,7 @@ public class RetrievalProperties {
     public static class Elasticsearch {
 
         /** 节点地址。单节点开发；生产要给多个。 */
-        private List<String> uris = List.of("http://192.168.60.130:9200");
+        private List<String> uris = List.of("http://localhost:9200");
 
         /** 用户名。ES 8 默认开启安全认证；本项目 docker-compose 关了 xpack.security，故默认为空。 */
         private String username = "";

@@ -57,7 +57,7 @@
     <text x="352" y="292" font-size="11" fill="#222">id PK · kb_id FK</text>
     <text x="352" y="310" font-size="11" fill="#222">name · doc_type · status（状态机）</text>
     <text x="352" y="328" font-size="11" fill="#222">file_key · sha256 · file_size</text>
-    <text x="352" y="346" font-size="11" fill="#222">doc_version（第 8 周一致性）</text>
+    <text x="352" y="346" font-size="11" fill="#222">doc_version（乐观版本控制）</text>
     <text x="352" y="364" font-size="11" fill="#222">content_type · deleted</text>
   </g>
 

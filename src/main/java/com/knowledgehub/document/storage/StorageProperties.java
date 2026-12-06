@@ -11,7 +11,7 @@ import java.time.Duration;
  * 对象存储配置。
  *
  * 为什么 endpoint 由配置注入而不是写死在代码里：
- *   本地是 192.168.60.130:9000（VM 里的容器），测试/生产是集群内域名，
+ *   本地是 http://localhost:9000（Docker 容器），测试/生产是集群内域名，
  *   写死等于每换一个环境就要改代码重新打包。
  *
  * 为什么 accessKey/secretKey 在仓库里有默认值：

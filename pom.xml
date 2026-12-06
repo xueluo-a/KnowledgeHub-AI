@@ -11,20 +11,19 @@
 	<groupId>com.knowledgehub</groupId>
 	<artifactId>KnowledgeHub-AI</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name>knowledgehub-ai</name>
-	<description>knowledgehub-ai</description>
-	<url/>
+	<name>KnowledgeHub AI</name>
+	<description>Enterprise multi-KB RAG knowledge management backend built with Java 21, Spring Boot 3, Elasticsearch 8, RabbitMQ, Redis, MinIO, and Spring AI.</description>
+	<url>https://github.com/xueluo-a/KnowledgeHub-AI</url>
 	<licenses>
-		<license/>
+		<license>
+			<name>MIT License</name>
+			<url>https://opensource.org/licenses/MIT</url>
+		</license>
 	</licenses>
-	<developers>
-		<developer/>
-	</developers>
 	<scm>
-		<connection/>
-		<developerConnection/>
-		<tag/>
-		<url/>
+		<connection>scm:git:https://github.com/xueluo-a/KnowledgeHub-AI.git</connection>
+		<developerConnection>scm:git:ssh://git@github.com/xueluo-a/KnowledgeHub-AI.git</developerConnection>
+		<url>https://github.com/xueluo-a/KnowledgeHub-AI</url>
 	</scm>
 	<properties>
 		<java.version>21</java.version>

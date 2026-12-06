@@ -3,6 +3,7 @@ package com.knowledgehub.support;
 import io.minio.BucketExistsArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
+import org.junit.jupiter.api.Tag;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.elasticsearch.ElasticsearchContainer;
@@ -50,10 +51,11 @@ import java.util.stream.Stream;
  *   没有 Docker 时本基类的静态块会抛异常，所有子类一起失败——这是刻意的：
  *   宁可"跑不了"也不要"跑了一套和生产不一样的替代品还显示绿色"。
  */
+@Tag("integration")
 public abstract class IntegrationTestSupport {
 
     /**
-     * 镜像版本与 src/main/resources/docker-compose.yml 保持一致。
+     * 镜像版本与根目录 docker-compose.yml 保持一致。
      * 版本不一致时会出现"测试通过但线上建索引失败"（最常见的是 ES mapping 差异），
      * 所以这里刻意抄同一组版本号，而不是各自 latest。
      */
@@ -175,7 +177,7 @@ public abstract class IntegrationTestSupport {
 
         // Redis：host / port 都要给。只给 uri 的话 Lettuce 的配置绑定走不到
         // spring.data.redis.host 那两个字段，连接会指向 application.yml 里的默认地址
-        // （192.168.60.130:6380），表现是"测试里所有限流与缓存用例连接超时"。
+        // （如 localhost:6380），表现是"测试里所有限流与缓存用例连接超时"。
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(REDIS_PORT));
         registry.add("spring.data.redis.password", () -> REDIS_PASSWORD);

@@ -65,9 +65,9 @@ class UploadValidatorTest {
         // 旧版浏览器会传全路径；不剥掉会让"同库同名"判断失效
         byte[] head = "%PDF-1.4".getBytes(StandardCharsets.US_ASCII);
         assertEquals("需求.pdf",
-                validator.validate("C:\\Users\\86151\\Desktop\\需求.pdf", 100, head).filename());
+                validator.validate("C:\\Users\\demo\\Desktop\\需求.pdf", 100, head).filename());
         assertEquals("需求.pdf",
-                validator.validate("/home/ly/docs/需求.pdf", 100, head).filename());
+                validator.validate("/home/demo/docs/需求.pdf", 100, head).filename());
     }
 
     @Test

@@ -1,7 +1,7 @@
 // k6 读场景压测：知识库列表 + 单条详情。
 //
 // 这两个接口是"缓存到底有没有用"的直接观测点：
-//   GET /api/v1/kbs/{id}  走 Cache-Aside（第 11 周新增），命中时只有一次 Redis GET；
+//   GET /api/v1/kbs/{id}  走 Cache-Aside，命中时只有一次 Redis GET；
 //   GET /api/v1/kbs       走 JOIN + 分页，不缓存，作为对照组。
 // 两组的 P95 差异才是"缓存带来多少收益"的证据，单看详情接口的快慢没有意义
 // （它本来就只是两条单行查询）。
@@ -10,7 +10,7 @@
 // 限流开着时，超过容量的请求会拿到 429，测出来的是"限流阈值"而不是"系统容量"。
 //
 // 用法（Windows PowerShell 或 Git Bash 都一样）：
-//   k6 run -e BASE_URL=http://192.168.60.130:8080 docs/loadtest/k6-read-crud.js
+//   k6 run -e BASE_URL=http://localhost:8080 docs/loadtest/k6-read-crud.js
 //
 // 需要覆盖的变量：
 //   BASE_URL  应用地址，默认 http://localhost:8080

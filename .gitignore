@@ -14,7 +14,7 @@ target/
 .sts4-cache
 
 ### IntelliJ IDEA ###
-.idea
+.idea/
 *.iws
 *.iml
 *.ipr
@@ -32,14 +32,18 @@ build/
 ### VS Code ###
 .vscode/
 
-### 本地环境变量与密钥（绝不提交） ###
+### OS & Logs ###
+.DS_Store
+Thumbs.db
+logs/
+*.log
+
+### Local Environment & Secrets ###
 .env
 *.local
 
-### WorkBuddy 本地数据（含环境拓扑与踩坑记录，不进公开仓库） ###
+### Local IDE & Assistant Scratch Files ###
 .workbuddy/
-
-### 本地验证时下载的响应体 / 日志，不是项目资产 ###
 /chat.json
 /models.json
 /r.json

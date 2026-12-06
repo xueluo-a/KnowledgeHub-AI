@@ -1,10 +1,7 @@
-# 接口文档（第 12 周定稿）
+# KnowledgeHub AI REST API 文档
 
-> 2026-11-05 增补：`GET /api/v1/users` 与 `/api/v1/kbs/{kbId}/members` 四个接口。
-> 这两组接口补的是第 2 周就设计好、但一直没有写入口的成员管理面（`kb_members` 在此之前只能靠建库时那一行 OWNER 写入）。
-
-Base URL：`http://localhost:8080`。除标注「匿名」的接口外，都需要 `Authorization: Bearer <accessToken>`。
-在线调试入口：Swagger UI（http://localhost:8080/swagger-ui.html，由 springdoc 从代码注解生成，本文件是面向评审的静态快照）。
+Base URL：`http://localhost:8080`。除标注「匿名」的接口外，请求头需携带 `Authorization: Bearer <accessToken>`。
+在线调试入口：Swagger UI（`http://localhost:8080/swagger-ui.html`，由 springdoc 自动生成）。
 
 ## 通用约定
 
@@ -290,7 +287,7 @@ GET /api/v1/users?keyword=zhang&limit=10
 // POST /runs 请求（StartEvaluationRequest，字段均有配置默认值）
 { "kbId": 3, "viewerUserId": 7, "outsiderUserId": 9, "topK": 10, "mainCutoffK": 5, "mode": "HYBRID", "withGeneration": true }
 ```
-- `viewerUserId` 必须是 KB 成员、`outsiderUserId` 必须不是——否则跑出来的越权指标是假的（第 10 周文档有专门说明）。
+- `viewerUserId` 必须是 KB 成员、`outsiderUserId` 必须不是——否则越权隔离评测指标会失真。
 - 运行开始前校验 `dataset_hash`（题集文件字节摘要）与库中最近一次运行一致，不一致直接 422——**两次运行可比**是评测的前提。
 
 ```json
